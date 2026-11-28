@@ -221,6 +221,20 @@ struct SettingsView: View {
     @ViewBuilder private var claudeFormatterFields: some View {
         TextField("Model", text: bind(\.formatterClaudeModel))
             .textFieldStyle(.roundedBorder)
+        // Same check the coordinator makes per dictation. Only the yes/no is kept;
+        // the key itself never reaches the view.
+        if AnthropicAPIFormatter.apiKey() != nil {
+            Text(ProcessInfo.processInfo.environment["ANTHROPIC_API_KEY"]?.isEmpty == false
+                 ? "Using the Anthropic API, with the key from the ANTHROPIC_API_KEY environment variable. Remove the key and this goes back to the `claude` command."
+                 : "Using the Anthropic API, with the key from \((AnthropicAPIFormatter.envFile.path as NSString).abbreviatingWithTildeInPath). Remove the key and this goes back to the `claude` command.")
+                .font(.caption).foregroundStyle(.secondary)
+            Label("Everything you dictate — in every app, not just this one — is sent to Anthropic to be punctuated. That includes anything you'd never paste into a chatbot. The other formatters never leave your Mac.",
+                  systemImage: "exclamationmark.triangle")
+                .font(.caption).foregroundStyle(.orange)
+            Label("Every dictation is billed per token to the account that owns this API key. The default “haiku” is the fastest; set “sonnet” if it ever softens your swearing or drops a word you meant.",
+                  systemImage: "creditcard")
+                .font(.caption).foregroundStyle(.orange)
+        } else {
         Label("Everything you dictate — in every app, not just this one — is sent to Anthropic to be punctuated. That includes anything you'd never paste into a chatbot, and the CLI keeps a copy of each one on disk under ~/.claude. The other formatters never leave your Mac.",
               systemImage: "exclamationmark.triangle")
             .font(.caption).foregroundStyle(.orange)
@@ -233,6 +247,7 @@ struct SettingsView: View {
         } else if environment.settings.formatterClaudePath.isEmpty {
             Text("Can't find the `claude` command — install it, or type its full path below (`which claude` in Terminal). Until then this falls back to basic cleanup on every utterance.")
                 .font(.caption).foregroundStyle(.secondary)
+        }
         }
         TextField("CLI path (blank = find it automatically)", text: bind(\.formatterClaudePath))
             .textFieldStyle(.roundedBorder)
