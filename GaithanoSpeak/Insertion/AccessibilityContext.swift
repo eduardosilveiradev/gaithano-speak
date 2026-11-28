@@ -1,6 +1,5 @@
-import Foundation
-import ApplicationServices
 import AppKit
+import ApplicationServices
 import SpeakCore
 
 /// Best-effort reader of the focused text field's contents around the cursor, via
