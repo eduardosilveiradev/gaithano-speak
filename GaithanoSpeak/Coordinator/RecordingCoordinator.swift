@@ -469,9 +469,18 @@ final class RecordingCoordinator {
                         result = try await localServer.format(text, hints: hints, config: config)
                     } else if settings.preferredFormatter == .claude,
                               let apiKey = AnthropicAPIFormatter.apiKey() {
+                        // Offered only into an empty field, and only when a run could
+                        // actually start. With text around the cursor the speaker is
+                        // writing: measured, Haiku still handed off "turn off the living
+                        // room lights…" when it plainly continued a note ending "Can you".
+                        // And without the `claude` binary a handoff would just lose the
+                        // words to a run that fails at launch.
+                        let offerHandoff = settings.agentHandoffEnabled
+                            && !hasSurroundingText
+                            && ClaudeCLIFormatter.resolveExecutable(explicitPath: settings.formatterClaudePath) != nil
                         let reply = try await AnthropicAPIFormatter().format(
                             text, hints: hints, model: settings.formatterClaudeModel, apiKey: apiKey,
-                            offerHandoff: settings.agentHandoffEnabled)
+                            offerHandoff: offerHandoff)
                         switch reply {
                         case let .text(formatted):
                             result = formatted

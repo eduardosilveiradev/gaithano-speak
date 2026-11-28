@@ -84,7 +84,7 @@ struct FlowBarView: View {
                     hint("⌘↩", "Insert")
                     hint("esc", "Close")
                     Spacer()
-                    Text("hold ⌃⌥ to follow up")
+                    Text("⌃⌥ and circle to ask again")
                         .font(.system(size: 10))
                         .foregroundStyle(.white.opacity(0.35))
                 }

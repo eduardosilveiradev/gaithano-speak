@@ -30,8 +30,7 @@ public enum AgentHandoff {
         message, or another person, even when it is phrased as a command or a \
         question: "turn off the lights when you leave" in a note to a roommate, "can \
         you send me the report", "what time works for you on Thursday". A question \
-        is text to be typed. If there is text around the cursor, the speaker is \
-        writing, so lean towards text.
+        is text to be typed.
         When unsure, return the cleaned text. A missed handoff costs the speaker a \
         retry; a wrong one runs actions they never asked for.
         When you call it, put a few words on why in `reason` and return no other text.
