@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Observation
 import SpeakCore
 
@@ -14,6 +14,8 @@ final class AgentFleet {
 
     /// What the dock draws. Folded from each runtime's events in one place.
     private(set) var roster = AgentRoster()
+    /// Each run's on-screen cursor, from its first coordinate click until it ends.
+    private(set) var cursors: [String: AgentCursor] = [:]
 
     /// Only the runtime is per run. The proxy and its MCP servers are shared: they are
     /// three subprocesses, and the proxy already keeps runs apart by id.
@@ -43,16 +45,24 @@ final class AgentFleet {
 
     var canStart: Bool { roster.canStart }
 
-    /// Whether any live run holds or wants the screen — the only runs that can move
-    /// focus out from under a dictation.
     var hasActiveRun: Bool { roster.activeCount > 0 }
+
+    /// Whether a live run has touched the desktop or the browser — the only runs that
+    /// can move focus out from under a dictation. A run only switching lights can't,
+    /// and the user switching apps themselves mid-sentence must still get typed.
+    var drivesScreen: Bool {
+        roster.runs.contains { run in
+            run.transcript.phase.isActive
+                && run.transcript.steps.contains { $0.call.map { ScreenLease.isRequired(for: $0.server) } ?? false }
+        }
+    }
 
     // MARK: - Runs
 
     /// Start a run for `task`, the user's own words. The row appears before anything can
     /// fail, so a run that dies during setup is visibly dying rather than silent.
     @discardableResult
-    func start(task: String, region: Data? = nil) -> Bool {
+    func start(task: String, region: Data? = nil, place: String? = nil) -> Bool {
         let id = UUID().uuidString
         guard roster.start(id: id, request: task) else { return false }
         regions[id] = region
@@ -75,7 +85,8 @@ final class AgentFleet {
                 mcpConfigPath: MCPServerConfig.writeProxyConfig(runID: id),
                 allowedTools: [MCPServerConfig.allowedToolsArgument],
                 stallTimeout: settings.agentStallTimeoutSeconds)
-            runtime.start(request: task, note: region == nil ? nil : ClaudeAgentRuntime.circledRegionNote)
+            let notes = [place.map(ClaudeAgentRuntime.placeNote), region == nil ? nil : ClaudeAgentRuntime.circledRegionNote]
+            runtime.start(request: task, note: notes.compactMap { $0 }.joined(separator: "\n\n"))
         }
         return true
     }
@@ -120,10 +131,10 @@ final class AgentFleet {
         apply(.approvalResolved(id: approvalID, decision: decision), to: pending.runID)
     }
 
-    /// Answer the approval that has waited longest — what Y / N / A act on.
-    func resolveNext(_ decision: ApprovalDecision) {
-        guard let next = roster.nextApproval else { return }
-        resolve(approvalID: next.request.id, decision: decision)
+    /// Answer the approval on screen in the open dock — what Y / N / A act on.
+    func resolveShown(selected: String?, _ decision: ApprovalDecision) {
+        guard let request = roster.keyboardApproval(selected: selected) else { return }
+        resolve(approvalID: request.id, decision: decision)
     }
 
     private func denyPendingApprovals(of runID: String) {
@@ -152,7 +163,39 @@ final class AgentFleet {
 
     /// Release what the proxy holds for this run: its grant, the screen, and any call
     /// still waiting for either.
+    /// Points per screenshot pixel on a display. Mirrors `imageGeometry` in the
+    /// bundled `macos.js` — screenshots are capped at 1568px on the long edge, and
+    /// `click_coordinate` takes positions in that image.
+    static func imageScale(for size: CGSize) -> CGFloat {
+        min(1, 1568 / max(size.width, size.height))
+    }
+
+    /// A coordinate click is the one action with a place to point at.
+    private func moveCursor(runID: String, for call: AgentToolCall) {
+        let display = call.arguments["display"].flatMap(Int.init) ?? 1
+        guard call.server == .macos, call.tool == "click_coordinate",
+              let x = call.arguments["x"].flatMap(Double.init),
+              let y = call.arguments["y"].flatMap(Double.init),
+              NSScreen.screens.indices.contains(display - 1) else { return }
+        let factor = Self.imageScale(for: NSScreen.screens[display - 1].frame.size)
+        let point = CGPoint(x: x / factor, y: y / factor)
+        if var cursor = cursors[runID] {
+            cursor.display = display
+            cursor.point = point
+            cursor.clicks += 1
+            cursors[runID] = cursor
+        } else {
+            let request = roster.run(runID)?.transcript.request ?? "Agent"
+            var label = request.split(separator: " ").prefix(4).joined(separator: " ")
+                .trimmingCharacters(in: .punctuationCharacters)
+            if label.count > 32 { label = label.prefix(31) + "…" }
+            cursors[runID] = AgentCursor(display: display, point: point, clicks: 0, label: label,
+                                         tint: roster.runs.firstIndex { $0.id == runID } ?? 0)
+        }
+    }
+
     private func endRun(_ id: String) {
+        cursors[id] = nil
         denyPendingApprovals(of: id)
         MCPServerConfig.removeProxyConfig(runID: id)
         guard let proxy else { return }
@@ -264,6 +307,7 @@ extension AgentFleet: AgentProxyObserver {
             // shared identity is what lets the dock draw "you denied this" against the
             // step it applied to.
             self.apply(.step(AgentStep(id: call.id, call: call, status: status, result: detail)), to: runID)
+            if status == .running { self.moveCursor(runID: runID, for: call) }
         }
     }
 }
@@ -271,6 +315,9 @@ extension AgentFleet: AgentProxyObserver {
 #if DEBUG
 extension AgentFleet {
     /// Seed the dock for `UIRenderHarness`. Debug builds only; no process is started.
-    func debugPose(_ roster: AgentRoster) { self.roster = roster }
+    func debugPose(_ roster: AgentRoster, cursors: [String: AgentCursor] = [:]) {
+        self.roster = roster
+        self.cursors = cursors
+    }
 }
 #endif

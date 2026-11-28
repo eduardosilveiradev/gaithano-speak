@@ -124,9 +124,10 @@ struct SettingsView: View {
     /// plain about.
     @ViewBuilder private var circlePane: some View {
         Section {
+            Toggle("Circle to ask", isOn: bind(\.lassoEnabled))
             Text("Hold ⌃⌥ and drag around something on screen, then ask about it: “what is this”, “fix this”. In hands-free mode, hold ⌥ while you drag.")
                 .font(.callout)
-            if !PermissionsService.screenRecordingGranted {
+            if environment.settings.lassoEnabled && !PermissionsService.screenRecordingGranted {
                 HStack {
                     Label("Needs Screen Recording to see what you circle.", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
@@ -136,7 +137,7 @@ struct SettingsView: View {
                 .font(.caption)
             }
         }
-        if AnthropicAPIFormatter.apiKey() != nil {
+        if environment.settings.preferredFormatter == .claude, AnthropicAPIFormatter.apiKey() != nil {
             Section("Answered by Claude") {
                 Text("Your question and the circled region go to Anthropic’s API, using the same model as the Claude formatter (\(environment.settings.formatterClaudeModel)). Only the region you drew is sent, never the rest of the screen.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -164,7 +165,7 @@ struct SettingsView: View {
     @ViewBuilder private var agentsPane: some View {
         Section {
             Toggle("Let dictation start agents", isOn: bind(\.agentHandoffEnabled))
-            Text("When you ask for something to be done in apps, the browser or your home, and the field you’re in is empty, the request goes to an agent instead of being typed. Needs the Claude formatter with an API key.")
+            Text("To send something to an agent, start with “Agent,” or press Shift while you hold ⌃⌥. With the Claude formatter and an API key, requests to do something in apps, the browser or your home can also go to an agent on their own; you get 1.5 seconds to type them instead.")
                 .font(.caption).foregroundStyle(.secondary)
             Picker("Time to cancel", selection: bind(\.agentHandoffDelay)) {
                 Text("None").tag(0.0)
@@ -315,6 +316,20 @@ struct SettingsView: View {
     @ViewBuilder private var claudeFormatterFields: some View {
         TextField("Model", text: bind(\.formatterClaudeModel))
             .textFieldStyle(.roundedBorder)
+        // Same check the coordinator makes per dictation. Only the yes/no is kept;
+        // the key itself never reaches the view.
+        if AnthropicAPIFormatter.apiKey() != nil {
+            Text(ProcessInfo.processInfo.environment["ANTHROPIC_API_KEY"]?.isEmpty == false
+                 ? "Using the Anthropic API, with the key from the ANTHROPIC_API_KEY environment variable. Remove the key and this goes back to the `claude` command."
+                 : "Using the Anthropic API, with the key from \((AnthropicAPIFormatter.envFile.path as NSString).abbreviatingWithTildeInPath). Remove the key and this goes back to the `claude` command.")
+                .font(.caption).foregroundStyle(.secondary)
+            Label("Everything you dictate — in every app, not just this one — is sent to Anthropic to be punctuated. That includes anything you'd never paste into a chatbot. The other formatters never leave your Mac.",
+                  systemImage: "exclamationmark.triangle")
+                .font(.caption).foregroundStyle(.orange)
+            Label("Every dictation is billed per token to the account that owns this API key. The default “haiku” is the fastest; set “sonnet” if it ever softens your swearing or drops a word you meant.",
+                  systemImage: "creditcard")
+                .font(.caption).foregroundStyle(.orange)
+        } else {
         Label("Everything you dictate — in every app, not just this one — is sent to Anthropic to be punctuated. That includes anything you'd never paste into a chatbot, and the CLI keeps a copy of each one on disk under ~/.claude. The other formatters never leave your Mac.",
               systemImage: "exclamationmark.triangle")
             .font(.caption).foregroundStyle(.orange)
@@ -327,6 +342,7 @@ struct SettingsView: View {
         } else if environment.settings.formatterClaudePath.isEmpty {
             Text("Can't find the `claude` command — install it, or type its full path below (`which claude` in Terminal). Until then this falls back to basic cleanup on every utterance.")
                 .font(.caption).foregroundStyle(.secondary)
+        }
         }
         TextField("CLI path (blank = find it automatically)", text: bind(\.formatterClaudePath))
             .textFieldStyle(.roundedBorder)

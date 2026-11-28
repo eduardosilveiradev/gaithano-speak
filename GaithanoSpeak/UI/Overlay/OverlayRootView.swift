@@ -165,6 +165,15 @@ private struct ListeningPill: View {
                     .background(Capsule().fill(GS.Palette.raise2))
                     .transition(.opacity.combined(with: .scale(scale: 0.8)))
             }
+            if coordinator.agentKeyed {
+                Label("Agent", systemImage: "square.grid.2x2")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(GS.Palette.text1)
+                    .padding(.horizontal, 8)
+                    .frame(height: 22)
+                    .background(Capsule().fill(GS.Palette.raise2))
+                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
+            }
             if handsFree {
                 Text("Hands-free").font(GS.Typeface.caption).foregroundStyle(GS.Palette.text3)
             }
@@ -172,8 +181,10 @@ private struct ListeningPill: View {
         .padding(.horizontal, 16)
         .frame(height: 40)
         .animation(GS.Motion.grow, value: circled)
+        .animation(GS.Motion.grow, value: coordinator.agentKeyed)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(circled ? "Listening, region circled" : "Listening")
+        .accessibilityLabel(coordinator.agentKeyed ? "Listening, for an agent"
+                            : circled ? "Listening, region circled" : "Listening")
     }
 }
 
@@ -197,15 +208,28 @@ private struct NoticePill: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: symbol).font(.system(size: 13, weight: .medium))
-            Text(text).font(GS.Typeface.bodyMedium).lineLimit(1)
+            // Wraps instead of truncating: a notice's last clause is usually where the
+            // words went ("…on the clipboard"), and cutting it loses the one fact the
+            // user needs. The surface sizes content at its ideal size, where text is
+            // one line, so a long notice gets a definite width to wrap in.
+            Text(text).font(GS.Typeface.bodyMedium).lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: wraps ? Self.textWidth : nil, alignment: .leading)
         }
         .foregroundStyle(isNoSpeech ? GS.Palette.text2 : GS.Palette.text1)
         .padding(.horizontal, 16)
-        .frame(height: 40)
-        .frame(maxWidth: 480)
+        .padding(.vertical, 11)
+        .frame(minHeight: 40)
     }
 
     private var isNoSpeech: Bool { state == .notice(.noSpeech) }
+
+    /// 480pt pill less the padding and the icon.
+    private static let textWidth: CGFloat = 425
+
+    private var wraps: Bool {
+        (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13, weight: .medium)]).width > Self.textWidth
+    }
 
     private var symbol: String {
         switch state {
@@ -255,21 +279,25 @@ struct Waveform: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Canvas { context, size in
-            let gap: CGFloat = 2, width: CGFloat = 3
-            for i in 0..<barCount {
-                let index = samples.count - barCount + i
-                let level = index >= 0 && index < samples.count ? CGFloat(samples[index]) : 0
-                let centre = 1 - abs(CGFloat(i) - CGFloat(barCount) / 2) / (CGFloat(barCount) / 2)
-                let amplitude = (reduceMotion ? 0.35 : 1) * pow(level, 0.7) * (0.45 + 0.55 * centre)
-                let height = max(3, min(size.height, amplitude * 42 + 3))
-                let rect = CGRect(x: CGFloat(i) * (width + gap), y: (size.height - height) / 2, width: width, height: height)
-                context.fill(Path(roundedRect: rect, cornerRadius: 1.5), with: .color(GS.Palette.text1))
+        // Bars, not a Canvas: a Canvas redraws in steps, so at the level meter's rate
+        // the bars jumped; frames interpolate between samples.
+        HStack(spacing: 2) {
+            ForEach(0..<barCount, id: \.self) { i in
+                RoundedRectangle(cornerRadius: 1.5).fill(GS.Palette.text1)
+                    .frame(width: 3, height: height(for: i))
             }
         }
         .frame(width: CGFloat(barCount) * 5 - 2, height: 22)
         .animation(.linear(duration: 0.06), value: samples)
         .accessibilityHidden(true)
+    }
+
+    private func height(for i: Int) -> CGFloat {
+        let index = samples.count - barCount + i
+        let level = index >= 0 && index < samples.count ? CGFloat(samples[index]) : 0
+        let centre = 1 - abs(CGFloat(i) - CGFloat(barCount) / 2) / (CGFloat(barCount) / 2)
+        let amplitude = (reduceMotion ? 0.35 : 1) * pow(level, 0.7) * (0.45 + 0.55 * centre)
+        return max(3, min(22, amplitude * 42 + 3))
     }
 }
 
@@ -329,7 +357,7 @@ private struct HandoffCard: View {
 private struct AnswerCard: View {
     let coordinator: RecordingCoordinator
 
-    /// A follow-up is being recorded or answered on top of the answer on screen.
+    /// Something is being recorded or processed on top of the answer on screen.
     private var followUp: Bool {
         switch coordinator.state {
         case .recording(_, true), .awaitingLockTap, .processing: return true
@@ -381,7 +409,12 @@ private struct AnswerCard: View {
                 Group {
                     if case .recording = coordinator.state { Waveform(samples: coordinator.levelHistory, barCount: 14) } else { ThinkingDots() }
                 }
-                Text("Following up").font(GS.Typeface.body).foregroundStyle(GS.Palette.text2)
+                // Only a circle makes a press over an answer a question; without one
+                // it's dictation and will be typed, so it isn't called a follow-up.
+                Text(coordinator.mode == .talk ? "Following up"
+                     : coordinator.state.isRecording ? "Listening" : "Typing")
+                    .font(GS.Typeface.body).foregroundStyle(GS.Palette.text2)
+                    .contentTransition(.opacity)
             } else {
                 Text("“\(coordinator.question)”")
                     .font(GS.Typeface.body)

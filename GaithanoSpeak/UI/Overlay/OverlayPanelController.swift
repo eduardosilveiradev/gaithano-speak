@@ -16,6 +16,11 @@ final class OverlayPanelController {
     private let layout = OverlayLayout()
     private var hideTask: Task<Void, Never>?
 
+    /// The agents' cursors: one click-through panel per display that has one, keyed
+    /// by the macOS server's display number (1 = main, `NSScreen.screens` order).
+    private var cursorPanels: [Int: NSPanel] = [:]
+    private let fleet: AgentFleet
+
     private let dockPanel: NSPanel
     let dock = DockState()
     private var dockScreen: NSRect = .zero
@@ -33,6 +38,8 @@ final class OverlayPanelController {
         let hosting = NSHostingView(rootView: OverlayRootView(coordinator: coordinator, layout: layout))
         hosting.autoresizingMask = [.width, .height]
         panel.contentView = hosting
+
+        self.fleet = fleet
 
         dockPanel = Self.makePanel()
         dockPanel.ignoresMouseEvents = true
@@ -91,6 +98,31 @@ final class OverlayPanelController {
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
             ?? NSScreen.main ?? NSScreen.screens.first
         return screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    }
+
+    // MARK: Agent cursors
+
+    /// A panel over each display that has a cursor on it, and none over the rest.
+    func updateCursors() {
+        let wanted = Set(fleet.cursors.values.map(\.display))
+        for (display, panel) in cursorPanels where !wanted.contains(display) && panel.isVisible {
+            panel.orderOut(nil)
+        }
+        for display in wanted {
+            guard NSScreen.screens.indices.contains(display - 1) else { continue }
+            let frame = NSScreen.screens[display - 1].frame
+            let panel = cursorPanels[display] ?? {
+                let panel = Self.makePanel()
+                panel.ignoresMouseEvents = true
+                let hosting = NSHostingView(rootView: AgentCursorLayer(fleet: fleet, display: display))
+                hosting.autoresizingMask = [.width, .height]
+                panel.contentView = hosting
+                cursorPanels[display] = panel
+                return panel
+            }()
+            if panel.frame != frame { panel.setFrame(frame, display: true) }
+            if !panel.isVisible { panel.orderFrontRegardless() }
+        }
     }
 
     // MARK: Agent dock

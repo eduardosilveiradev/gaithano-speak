@@ -356,6 +356,17 @@ struct StatsTests {
 
 @Suite("Agent handoff prompt")
 struct AgentHandoffPromptTests {
+    @Test("Saying \"agent\" first is a request; mentioning agents isn't")
+    func spokenRequest() {
+        #expect(AgentHandoff.spokenRequest(in: "Agent, change the model to Opus 5.5 on medium effort.")
+                == "Change the model to Opus 5.5 on medium effort.")
+        #expect(AgentHandoff.spokenRequest(in: "hey agent turn off the lights") == "Turn off the lights")
+        #expect(AgentHandoff.spokenRequest(in: "Agents should probably run in parallel") == nil)
+        #expect(AgentHandoff.spokenRequest(in: "The agent bubble shrinks slowly") == nil)
+        #expect(AgentHandoff.spokenRequest(in: "Agent.") == nil)
+        #expect(AgentHandoff.spokenRequest(in: "agent stop") == nil)
+    }
+
     @Test("The handoff note extends the base instructions without changing them")
     func appendsToBase() {
         let full = AgentHandoff.instructions()

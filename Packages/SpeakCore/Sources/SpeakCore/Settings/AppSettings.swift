@@ -90,6 +90,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// Let the dictation model hand a request to an agent (`start_agent_mode`).
     /// Only the Anthropic API formatter can do it; every other path just types.
     public var agentHandoffEnabled: Bool
+    /// Dragging while the chord is held draws a circle and makes the utterance a
+    /// question about it. Off, the mouse is never taken.
+    public var lassoEnabled: Bool
     /// How long the "handing this to an agent" card waits before the run starts —
     /// the window in which esc cancels and ⌘↩ types the words instead. Zero starts
     /// the run immediately.
@@ -204,6 +207,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
                 agentNodeRunnerPath: String = "",
                 agentStallTimeoutSeconds: Double = 120,
                 agentHandoffEnabled: Bool = true,
+                lassoEnabled: Bool = true,
                 agentHandoffDelay: Double = 1.5,
                 dictionaryLearningEnabled: Bool = true,
                 dictionaryLearningAutoAccept: Bool = false,
@@ -242,6 +246,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.agentNodeRunnerPath = agentNodeRunnerPath
         self.agentStallTimeoutSeconds = agentStallTimeoutSeconds
         self.agentHandoffEnabled = agentHandoffEnabled
+        self.lassoEnabled = lassoEnabled
         self.agentHandoffDelay = agentHandoffDelay
         self.dictionaryLearningEnabled = dictionaryLearningEnabled
         self.dictionaryLearningAutoAccept = dictionaryLearningAutoAccept
@@ -293,6 +298,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         agentNodeRunnerPath = try c.decodeIfPresent(String.self, forKey: .agentNodeRunnerPath) ?? d.agentNodeRunnerPath
         agentStallTimeoutSeconds = try c.decodeIfPresent(Double.self, forKey: .agentStallTimeoutSeconds) ?? d.agentStallTimeoutSeconds
         agentHandoffEnabled = try c.decodeIfPresent(Bool.self, forKey: .agentHandoffEnabled) ?? d.agentHandoffEnabled
+        lassoEnabled = try c.decodeIfPresent(Bool.self, forKey: .lassoEnabled) ?? d.lassoEnabled
         agentHandoffDelay = try c.decodeIfPresent(Double.self, forKey: .agentHandoffDelay) ?? d.agentHandoffDelay
         dictionaryLearningEnabled = try c.decodeIfPresent(Bool.self, forKey: .dictionaryLearningEnabled) ?? d.dictionaryLearningEnabled
         dictionaryLearningAutoAccept = try c.decodeIfPresent(Bool.self, forKey: .dictionaryLearningAutoAccept) ?? d.dictionaryLearningAutoAccept

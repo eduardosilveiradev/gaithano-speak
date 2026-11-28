@@ -1,6 +1,6 @@
 # Gaithano Speak — Manual Verification Checklist
 
-Automated tests cover the pure logic (`swift test` in `Packages/SpeakCore`, 342 tests).
+Automated tests cover the pure logic (`swift test` in `Packages/SpeakCore`, 346 tests).
 Everything below needs a human because it touches TCC, the event tap, the
 pasteboard, and cross-app focus — none of which CI can honestly exercise.
 
@@ -57,6 +57,25 @@ and its own keychain access, so a formatter that works in Terminal proves nothin
 - [ ] Turn the handoff off → ⌃⌥ goes back to the agent (or to plain answers with the agent off)
 - [ ] While a Claude-CLI *formatter* call is in flight, hold ⌃⌥ → the handoff still finds the real session, not our own subprocess
 
+## Cursor context in Electron / Chromium apps
+`prepareFrontmostApp()` sets `AXManualAccessibility` on whatever app is frontmost when
+recording starts, and `AXEnhancedUserInterface` on Chrome/Brave/Edge/Arc/Chromium only.
+Read the result with a debug build:
+`log stream --level debug --predicate 'subsystem == "com.gaithano.speak" AND category == "format"'`
+Each dictation logs `ax read <bundle id> first= ms= sincePrepareMs= value= len= range= caret=`.
+Put the caret mid-sentence in existing text, then dictate twice: once right after the app
+launches and once more later. The first read is the one that races the tree build.
+- [ ] Slack: `value`/`range`/`caret` true; dictation merges with the sentence it continues
+- [ ] VS Code (editor and a chat input): same
+- [ ] Discord: same
+- [ ] Notion: same
+- [ ] Claude Desktop (composer): same
+- [ ] Chrome, a `<textarea>`: same. Then drag, minimise and full-screen a Chrome window: animations still play, and a window manager (Rectangle etc.) can still move it
+- [ ] Safari (control): reads as before, and no `AXEnhancedUserInterface` is set
+- [ ] TextEdit (control): reads as before
+- [ ] An app that still exposes nothing → dictation inserts with a separator space, as before
+- [ ] No CPU spike in the target app after the first dictation (Activity Monitor), and focus stays where it was
+
 ## Persistence
 - [ ] History window lists dictations with raw/formatted toggle, copy, delete; stats update
 - [ ] Add a dictionary rule (e.g. "gaithano" → "Gaithano"); dictate it; replacement applied
@@ -73,10 +92,16 @@ and its own keychain access, so a formatter that works in Terminal proves nothin
 ## Agent handoff and parallel agents
 None of this has run against a live Claude Code session yet. Needs an Anthropic API
 key (formatter set to Claude) and the `claude` CLI installed.
-- [ ] Into an empty field, say "open Safari and find tide times for Saturday" → the handoff card appears; after 1.5 s an agent run starts and dictation is usable immediately
+- [ ] Say "open Safari and find tide times for Saturday" → the handoff card appears; after 1.5 s an agent run starts and dictation is usable immediately
 - [ ] During the 1.5 s window, esc → nothing runs; ⌘↩ → the words are typed instead
 - [ ] Into a field that already has text, the same sentence is typed, never handed off
 - [ ] Dictating "turn off the lights when you leave tonight, thanks" into an empty Notes doc is typed, not handed off
+- [ ] In T3 Code, "Agent, change the model to Opus 5.5 on medium effort" → handoff card with "Change the model to Opus 5.5 on medium effort" (the word "agent" stripped)
+- [ ] Hold ⌃⌥, press Shift, say "change the model to Opus" → the pill shows "Agent"; on release the handoff card appears, whatever the formatter
+- [ ] "Agents should run in parallel" is typed, not handed off
+- [ ] Known, accepted: in an empty chat composer, "fix the failing test…" may hand off — ⌘↩ within 1.5 s types it
+- [ ] In T3 Code with text already in the composer, a three-word dictation continues it with the right casing and spacing (context merging now runs in Electron apps, and forces the model for short utterances)
+- [ ] Two agents waiting for approval, dock open on the newer one: Y approves the newer one's action, not the older one's
 - [ ] Start two agents that both use the browser → the second shows "Waiting for the screen" until the first ends, then proceeds
 - [ ] Start a desktop agent and a SmartThings agent → both progress at once
 - [ ] Start a fourth agent while three run → the words go to the clipboard with "Three agents are already running"
@@ -87,6 +112,16 @@ key (formatter set to Claude) and the `claude` CLI installed.
 - [ ] Y / N / A typed in another app while an approval is pending → typed normally, not swallowed
 - [ ] Escalation mid-run (`--resume`) keeps the run's screen lease and its approvals
 
+## Agent cursors and steps
+- [ ] A run that clicks shows a coloured arrow with the request's first words; it glides to each click and a ring pulses as the click lands
+- [ ] Dock steps read "Click…", "Scroll…", never "Refused a tool outside Agent Mode's allowlist"
+- [ ] No ToolSearch step before the first click
+- [ ] Ask from T3 Code while another app's window is visible → the agent acts in T3 Code
+- [ ] On a secondary display, the arrow appears on that display
+- [ ] When a run finishes, its steps fold into one "N steps" row above the result; clicking it opens and closes them
+- [ ] "Agent, change the effort to medium" in T3 Code → it opens the model menu and the click on Medium selects it (real mouse click, not an accessibility press); your own pointer ends up where you left it
+- [ ] The arrow goes away when the run ends or is stopped; Reduce Motion fades it between points
+
 ## Circle to ask
 Needs Screen Recording.
 - [ ] Hold left ⌃⌥, drag around something → a white stroke follows the pointer, closes into a faint tint on release of the mouse, and the capsule shows "1 region"
@@ -96,6 +131,9 @@ Needs Screen Recording.
 - [ ] Circle a few lines of code and say "fix this" → the panel shows the corrected code alone; ⌘↩ types it
 - [ ] Hands-free (double-tap), hold ⌥ and drag → circles; dragging without ⌥ just moves the pointer
 - [ ] A click (no drag) while holding the keys does nothing and isn't passed to the app
+- [ ] With Screen Recording off, circle and ask → a notice says circling needs Screen Recording, and the question is on the clipboard (not typed, not answered blind)
+- [ ] Settings › Circle to ask off → dragging while holding the keys drags in the app as usual
+- [ ] With an answer up, hold the keys and speak without circling → the card says "Listening", then the words are typed and the card closes
 - [ ] Circle on a second display → the region captured is from that display
 - [ ] The circled image never contains the stroke or any Gaithano window
 

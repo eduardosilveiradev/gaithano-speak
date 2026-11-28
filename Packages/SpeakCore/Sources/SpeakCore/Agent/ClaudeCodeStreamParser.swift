@@ -90,6 +90,10 @@ public struct ClaudeCodeStreamParser: Sendable {
         for block in content where block["type"] as? String == "tool_use" {
             guard let id = block["id"] as? String,
                   let name = block["name"] as? String else { continue }
+            // Claude Code's loader for deferred tool definitions. It reads schemas and
+            // acts on nothing; `ENABLE_TOOL_SEARCH=false` should keep it from running at
+            // all, and drawing it would show a "refused" step for a no-op.
+            if name == "ToolSearch" { continue }
             let input = block["input"] as? [String: Any] ?? [:]
             let step = Self.step(id: id, toolName: name, input: input)
             pending[id] = step
@@ -143,6 +147,12 @@ public struct ClaudeCodeStreamParser: Sendable {
     /// Split `mcp__<server>__<tool>`. Returns nil for a built-in name, and for an MCP
     /// server we did not configure.
     static func mcpName(_ name: String) -> (MCPServerID, String)? {
+        // Through the proxy, as every real call is: strip its prefix, then read the
+        // qualified name it served with the same parser the proxy's gate uses.
+        if name.hasPrefix(AgentToolAllowlist.proxyPrefix) {
+            let inner = String(name.dropFirst(AgentToolAllowlist.proxyPrefix.count))
+            return AgentToolAllowlist.reference(forQualifiedName: inner).map { ($0.server, $0.tool) }
+        }
         guard name.hasPrefix("mcp__") else { return nil }
         let rest = name.dropFirst("mcp__".count)
         guard let separator = rest.range(of: "__") else { return nil }

@@ -62,6 +62,21 @@ struct AgentRosterTests {
         #expect(roster.nextApproval?.runID == "b")
     }
 
+    /// Two runs waiting, the user looking at the newer one: Y must not approve the
+    /// older one's action, which isn't on screen.
+    @Test("Keys answer the approval on screen, not the oldest one")
+    func keysFollowTheShownRun() {
+        var roster = AgentRoster()
+        roster.start(id: "a", request: "first")
+        roster.start(id: "b", request: "second")
+        roster.apply(.approvalRequested(approval("a-1")), to: "a")
+        roster.apply(.approvalRequested(approval("b-1")), to: "b")
+        #expect(roster.keyboardApproval(selected: "b")?.id == "b-1")
+        #expect(roster.keyboardApproval(selected: nil)?.id == "a-1")
+        roster.start(id: "c", request: "third")
+        #expect(roster.keyboardApproval(selected: "c") == nil)
+    }
+
     @Test("The summary counts each run once")
     func summary() {
         var roster = AgentRoster()

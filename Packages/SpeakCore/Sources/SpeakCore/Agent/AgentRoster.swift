@@ -59,12 +59,27 @@ public struct AgentRoster: Equatable, Sendable {
         return true
     }
 
-    /// The approval the keyboard answers: the one that has waited longest.
+    /// The oldest approval anywhere — what draws attention to the dock.
     public var nextApproval: (runID: String, request: AgentApprovalRequest)? {
         for run in runs {
             if let request = run.transcript.pendingApproval { return (run.id, request) }
         }
         return nil
+    }
+
+    /// The run the open dock shows in full: the one the user picked, else the one that
+    /// has waited longest for them, else the newest.
+    public func shownRun(selected: String?) -> AgentRun? {
+        if let selected, let run = run(selected) { return run }
+        if let waiting = nextApproval { return run(waiting.runID) }
+        return runs.last
+    }
+
+    /// The approval Y / N / A answer: the shown run's, and only that. Answering a
+    /// different run's prompt than the one on screen would approve an action the user
+    /// isn't looking at.
+    public func keyboardApproval(selected: String?) -> AgentApprovalRequest? {
+        shownRun(selected: selected)?.transcript.pendingApproval
     }
 
     public struct Summary: Equatable, Sendable {

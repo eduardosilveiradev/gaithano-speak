@@ -37,5 +37,6 @@ struct SettingsTests {
         // Unspecified fields take their defaults, not a decode failure.
         #expect(decoded.pauseAudioWhileListening == AppSettings.default.pauseAudioWhileListening)
         #expect(decoded.engine == AppSettings.default.engine)
+        #expect(decoded.lassoEnabled)
     }
 }

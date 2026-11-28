@@ -8,8 +8,10 @@ import SpeakCore
 ///
 ///     "build/Gaithano Speak.app/Contents/MacOS/GaithanoSpeak" --render-ui /tmp/shots
 ///
-/// Debug builds only. Offscreen rendering gets a single layout pass, so springs and
-/// transitions are not exercised here — only the settled look of each state.
+/// Debug builds only. Each state is hosted in a real offscreen window and given time
+/// to settle, so measured sizes, scroll views and materials draw as they do on screen;
+/// `--render-ui-static` uses ImageRenderer instead (one layout pass, no scroll views).
+/// Either way the springs themselves are not exercised — only where they come to rest.
 @MainActor
 enum UIRenderHarness {
     static var isRendering = false
@@ -26,7 +28,7 @@ enum UIRenderHarness {
 
     private static func render(into directory: URL) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        isRendering = true
+        isRendering = CommandLine.arguments.contains("--render-ui-static")
 
         let coordinator = RecordingCoordinator(engine: FluidAudioEngine(),
                                                database: try! AppDatabase.inMemory(),
@@ -50,6 +52,8 @@ enum UIRenderHarness {
         shoot("4-thinking")
         coordinator.debugPose(state: .notice(.copiedToClipboard(reason: "An agent switched apps, so it's on your clipboard")))
         shoot("5-notice")
+        coordinator.debugPose(state: .notice(.error("Circling needs Screen Recording. Turn it on in System Settings, then reopen the app. Your question is on the clipboard")))
+        shoot("5b-notice-long")
         coordinator.debugPose(state: .processing(.handingOff),
                               handoff: "Restart checkout-svc on staging, then tell me if latency drops")
         shoot("6-handoff")
@@ -86,17 +90,21 @@ enum UIRenderHarness {
         dock.selectedID = "c"
         save(AgentDockView(fleet: fleet, dock: dock, onCopy: { _ in }, onInsert: { _ in }), size: dockSize, name: "10-dock-result", in: directory)
 
+        fleet.debugPose(roster, cursors: [
+            "a": AgentCursor(display: 1, point: CGPoint(x: 180, y: 140), clicks: 0, label: "Restart checkout-svc on staging,", tint: 0),
+            "b": AgentCursor(display: 1, point: CGPoint(x: 420, y: 260), clicks: 0, label: "Book the Tahoe room", tint: 1),
+        ])
+        save(AgentCursorLayer(fleet: fleet), size: CGSize(width: 640, height: 420), name: "11-cursors", in: directory)
+
         print("Rendered UI states to \(directory.path)")
     }
 
     private static func save(_ view: some View, size: CGSize, name: String, in directory: URL) {
-        let staged = view
-            .frame(width: size.width, height: size.height)
-            .background(
-                LinearGradient(colors: [Color(red: 0.17, green: 0.22, blue: 0.36), Color(red: 0.08, green: 0.08, blue: 0.10),
-                                        Color(red: 0.33, green: 0.20, blue: 0.15)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing))
-            .environment(\.colorScheme, .dark)
+        let staged = stage(view, size: size)
+        if !isRendering {
+            snapshotInWindow(staged, size: size, name: name, in: directory)
+            return
+        }
         let renderer = ImageRenderer(content: staged)
         renderer.scale = 2
         guard let image = renderer.cgImage,
@@ -105,6 +113,37 @@ enum UIRenderHarness {
             return
         }
         try? png.write(to: directory.appendingPathComponent("\(name).png"))
+    }
+
+    /// Host the view for real and let it settle: geometry is measured, the surface
+    /// springs to its size. Materials draw as their tint only (`cacheDisplay` doesn't
+/// composite the blur), which the near-black HUD fill makes close to the real thing.
+    private static func snapshotInWindow(_ view: some View, size: CGSize, name: String, in directory: URL) {
+        let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -10_000, y: -10_000), size: size),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: view)
+        window.orderFrontRegardless()
+        RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+        defer { window.orderOut(nil) }
+        guard let content = window.contentView,
+              let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { return }
+        content.cacheDisplay(in: content.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else {
+            print("Couldn't capture \(name)")
+            return
+        }
+        try? png.write(to: directory.appendingPathComponent("\(name).png"))
+    }
+
+    private static func stage(_ view: some View, size: CGSize) -> some View {
+        view
+            .frame(width: size.width, height: size.height)
+            .background(
+                LinearGradient(colors: [Color(red: 0.17, green: 0.22, blue: 0.36), Color(red: 0.08, green: 0.08, blue: 0.10),
+                                        Color(red: 0.33, green: 0.20, blue: 0.15)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing))
+            .environment(\.colorScheme, .dark)
     }
 }
 #endif

@@ -18,6 +18,8 @@ enum HotkeyEvent: Sendable {
     case lassoBegan(CGPoint)
     case lassoMoved(CGPoint)
     case lassoEnded(CGPoint)
+    /// Shift went down while the dictation chord is held: send this one to an agent.
+    case agentKeyPressed
 }
 
 /// The keyboard half of the Agent Mode approval gate.
@@ -218,6 +220,9 @@ final class HotkeyMonitor: @unchecked Sendable {
             if resolved != previous {
                 if let previous { emit(.chordUp(previous)) }
                 if let resolved { emit(.chordDown(resolved)) }
+            }
+            if resolved != nil && event.flags.contains(.maskShift) {
+                emit(.agentKeyPressed)
             }
             return false // never consume the modifier
         }

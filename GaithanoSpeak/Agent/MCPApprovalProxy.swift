@@ -42,7 +42,7 @@ actor MCPApprovalProxy {
 
     /// The name Claude Code knows this server by. Every tool it can call is therefore
     /// `mcp__gaithano__…`, which is also all the runtime has to put in `--allowed-tools`.
-    static let serverName = "gaithano"
+    static let serverName = AgentToolAllowlist.proxyServerName
 
     /// Handles the app's own tools — model escalation and the model volunteering that
     /// it wants a confirmation. Supplied by the runtime; when it's nil those tools are
@@ -319,8 +319,17 @@ actor MCPApprovalProxy {
             }
         }
 
+        // The agent's cursor glides to a coordinate click before it happens; holding
+        // the click back by the glide's length makes it land as the arrow arrives,
+        // instead of the user seeing the result first and the pointer catch up.
+        if entry.ref.server == .macos, entry.ref.tool == "click_coordinate" {
+            try? await Task.sleep(for: Self.cursorLead)
+            guard liveRuns.contains(runID) else { return Self.stoppedError }
+        }
         return await forward(call: call, entry: entry, arguments: rawArguments, runID: runID)
     }
+
+    static let cursorLead: Duration = .milliseconds(400)
 
     static let stoppedError = toolError("This request was stopped. Do not continue it.")
 

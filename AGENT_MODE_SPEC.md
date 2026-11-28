@@ -10,7 +10,7 @@ This specification replaces the removed legacy agent implementation. It does not
 
 These change how a run starts and where it is shown. Where they conflict with the sections below, they win.
 
-- **No agent shortcut.** There is one global shortcut, left Control + left Option, and it dictates. A run starts when the dictation model (the Anthropic API formatter) calls `start_agent_mode` for an utterance spoken into an empty field, or when a question about a circled region does. The user's transcript is the task, word for word.
+- **No agent shortcut.** There is one global shortcut, left Control + left Option, and it dictates. A run starts when the dictation model (the Anthropic API formatter) calls `start_agent_mode` for an utterance (or the user asks outright: Shift during the hold, or "agent, …" first), or when a question about a circled region does. The user's transcript is the task, word for word.
 - **A cancellable handoff.** Before a run starts, a card shows the request for 1.5 seconds (configurable, or none). Escape cancels it; ⌘Return types the words instead.
 - **Runs are parallel and live in a corner dock.** Up to three runs work at once in the bottom-right corner while the user keeps dictating. Hovering the dock opens it into every run's steps, approvals, and results. Only one run at a time may drive the desktop or the browser; the others wait for the screen. SmartThings actions stay parallel.
 - **Approvals are answered in the dock.** By click, or with Y / N / A only while the dock is open under the pointer and an approval is pending.

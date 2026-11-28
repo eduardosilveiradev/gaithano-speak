@@ -118,7 +118,8 @@ final class AppEnvironment {
         }
         hotkeyMonitor.onApprovalEvent = { [weak self] event in
             MainActor.assumeIsolated {
-                self?.coordinator.agents.resolveNext(event.decision)
+                guard let self else { return }
+                self.coordinator.agents.resolveShown(selected: self.overlay.dock.selectedID, event.decision)
             }
         }
         coordinator.onStateChange = { [weak self] _ in
@@ -147,9 +148,11 @@ final class AppEnvironment {
         overlay.update(visible: overlayVisible)
         let roster = coordinator.agents.roster
         overlay.updateDock(hasRuns: !roster.isEmpty)
+        overlay.updateCursors()
         // The licence to swallow three bare letters system-wide: only while the dock
         // is open under the pointer and something in it is actually waiting.
-        hotkeyMonitor.setApprovalPending(overlay.dock.expanded && roster.nextApproval != nil)
+        hotkeyMonitor.setApprovalPending(overlay.dock.expanded
+                                         && roster.keyboardApproval(selected: overlay.dock.selectedID) != nil)
     }
 
     /// Start system monitors once permissions are in place.

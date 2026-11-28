@@ -31,7 +31,7 @@ public enum FormatterID: String, Codable, Sendable, CaseIterable {
         switch self {
         case .foundationModel: return "On-device (Apple Intelligence)"
         case .deterministic: return "Basic cleanup"
-        case .claude: return "Claude CLI (cloud)"
+        case .claude: return "Claude (cloud)"
         case .localServer: return "Local LLM (LM Studio / Ollama)"
         case .vertexGemini: return "Gemini on Vertex (removed)"
         }

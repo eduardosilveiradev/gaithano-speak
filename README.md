@@ -8,7 +8,8 @@ Two things build on that one shortcut. Drag while you hold it to circle somethin
 screen, and your words become a question about what you circled, answered in a panel.
 And if you have the Claude formatter set up with an API key, asking for something to
 be done ("open Safari and find tide times for Saturday") can hand it to an agent that
-works in the bottom-right corner while you keep dictating.
+works in the bottom-right corner while you keep dictating. To be sure, start with
+"Agent, …" or press Shift while you hold the keys.
 
 - **On-device STT** — NVIDIA Parakeet TDT v3 via [FluidAudio](https://github.com/FluidInference/FluidAudio) (CoreML/ANE).
 - **On-device formatting** — Apple Intelligence (Foundation Models) cleans fillers, punctuation, and casing; falls back to deterministic cleanup when unavailable.
@@ -26,8 +27,9 @@ Two things can send your words off the machine, and both are choices you make:
   plan's usage. The other three formatters never leave your Mac.
 - **Circling something sends only what you circled.** A question about a circled
   region sends your transcribed words, the image of that region (never the rest of the
-  screen), any text you had selected, and the frontmost app's name. With an Anthropic
-  API key it goes to Anthropic, using the formatter's model. Without one it goes to the
+  screen), any text you had selected, and the frontmost app's name. With the Claude
+  formatter and an Anthropic API key it goes to Anthropic, using the formatter's model.
+  Otherwise it goes to the
   provider picked in Settings → Circle to ask: Google with **Vertex AI**, Anthropic
   with the **Claude (claude CLI)** provider (which keeps a copy under `~/.claude`), or
   nowhere with the **local server** provider (LM Studio / Ollama). Circling needs the

@@ -66,9 +66,16 @@ final class RecordingCoordinator {
     /// Which app was frontmost when the current utterance began. If an agent has moved
     /// focus by the time the text is ready, typing would land in the agent's window.
     private var captureFrontmostPID: pid_t?
+    /// Where the user was when they spoke, for an agent's prompt: "this" and "the
+    /// model" mean something in that window, not whichever one an agent finds first.
+    private var capturePlace: String?
+    /// Shift was pressed during this hold: the words go to an agent, not the model.
+    private(set) var agentKeyed = false
     /// The circled region of a question that became a handoff, for the agent to see.
     private var handoffRegion: Data?
     private var lassoFadeTask: Task<Void, Never>?
+    /// A circle was drawn for this question and no picture came of it.
+    private var circleMissedPicture = false
 
     var settings: AppSettings
     private var dictionary = PersonalDictionary()
@@ -192,6 +199,8 @@ final class RecordingCoordinator {
             // half apart is finer than the stroke is wide.
             if let last = lassoPoints.last, hypot(point.x - last.x, point.y - last.y) < 1.5 { return }
             lassoPoints.append(point)
+        case .agentKeyPressed:
+            if state.isRecording && settings.agentHandoffEnabled { agentKeyed = true }
         case let .lassoEnded(point):
             lassoPoints.append(point)
             finishLasso()
@@ -227,7 +236,7 @@ final class RecordingCoordinator {
             let wasCommitted = state.isCommitted
             state = newState
             hotkeyMonitor.setActive(newState.isRecording || newState.isProcessing)
-            hotkeyMonitor.setLassoArmed(newState.isRecording,
+            hotkeyMonitor.setLassoArmed(newState.isRecording && settings.lassoEnabled,
                                         handsFree: newState == .recording(.locked, minHoldPassed: true))
             // The circle has done its job once nothing is listening or thinking about it.
             if !newState.isRecording && newState != .processing(.transcribing)
@@ -332,7 +341,7 @@ final class RecordingCoordinator {
             // if something else filled the last slot inside the window.
             let region = handoffRegion
             handoffRegion = nil
-            if !agents.start(task: task, region: region) {
+            if !agents.start(task: task, region: region, place: capturePlace) {
                 SmartInserter.copyToClipboard(task)
                 Log.agent.error("Agent cap reached inside the handoff window; request copied to the clipboard")
             }
@@ -359,6 +368,7 @@ final class RecordingCoordinator {
             talkHistory = []
             talkContext = .none
             contextTask?.cancel(); contextTask = nil
+            circleMissedPicture = false
         }
     }
 
@@ -374,12 +384,15 @@ final class RecordingCoordinator {
         levelHistory = Array(repeating: 0, count: waveformBarCount)
         recordingStartedAt = Date()
         captureFrontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        agentKeyed = false
+        capturePlace = AccessibilityContext.frontmostPlace()
         // Warm the formatting model NOW, while the user is still speaking, so the
         // on-device LLM is hot (sub-second) by the time we have a transcript instead
         // of paying its ~5–9s cold start after.
         if settings.formattingEnabled && settings.preferredFormatter == .foundationModel {
             formatter.prewarm()
         }
+        AccessibilityContext.prepareFrontmostApp()
         // Same bargain for the voice, and a much longer one to hide: Qwen3-TTS takes
         // ~13s to load. Warming at the start of every recording — not just a Talk one —
         // is deliberate, because the mode isn't decided until the modifier is read, and
@@ -469,6 +482,23 @@ final class RecordingCoordinator {
             var text = dictionary.apply(raw)
             var used: FormatterID = .deterministic
 
+            // Asked for an agent outright — Shift during the hold, or "agent, …" — so
+            // no model decides. Works with any formatter: the run is the `claude` CLI.
+            if allowModel && settings.agentHandoffEnabled,
+               let task = self.agentKeyed ? (AgentHandoff.spokenRequest(in: text) ?? text)
+                                          : AgentHandoff.spokenRequest(in: text) {
+                if Task.isCancelled { return }
+                self.currentRaw = task
+                if ClaudeCLIFormatter.resolveExecutable(explicitPath: settings.formatterClaudePath) == nil {
+                    self.send(.agentUnavailable("Agents need the claude command, so it's on your clipboard"))
+                } else if !self.agents.canStart {
+                    self.send(.agentUnavailable("Three agents are already running, so it's on your clipboard"))
+                } else {
+                    self.send(.agentRequested(task))
+                }
+                return
+            }
+
             // The Apple on-device model, a local OpenAI-compatible server (LM Studio /
             // Ollama), and Haiku via the `claude` CLI are all "model" formatters that
             // go through the same gate.
@@ -489,12 +519,13 @@ final class RecordingCoordinator {
                         result = try await localServer.format(text, hints: hints, config: config)
                     } else if settings.preferredFormatter == .claude,
                               let apiKey = AnthropicAPIFormatter.apiKey() {
-                        // Offered only into an empty field, and only when a run could
-                        // actually start. With text around the cursor the speaker is
-                        // writing: measured, Haiku still handed off "turn off the living
-                        // room lights…" when it plainly continued a note ending "Can you".
-                        // And without the `claude` binary a handoff would just lose the
-                        // words to a run that fails at launch.
+                        // The model decides everywhere except mid-text: continuing a
+                        // note that ends "Can you", Haiku still handed off "turn off the
+                        // living room lights…". In an empty chat composer it is unreliable
+                        // (12 of 16 wrong, measured) — which is what Shift and "agent, …"
+                        // are for; the user chose to keep the model's guess alongside them.
+                        // Without the `claude` binary a handoff would lose the words to a
+                        // run that fails at launch.
                         let offerHandoff = settings.agentHandoffEnabled
                             && !hasSurroundingText
                             && ClaudeCLIFormatter.resolveExecutable(explicitPath: settings.formatterClaudePath) != nil
@@ -571,7 +602,7 @@ final class RecordingCoordinator {
     private func insert(_ text: String, viaClipboard: Bool) {
         // An agent moved focus while the user was speaking: the frontmost app is now
         // whatever the agent opened, and typing would put the user's words in it.
-        if !viaClipboard, agents.hasActiveRun,
+        if !viaClipboard, agents.drivesScreen,
            let before = captureFrontmostPID,
            NSWorkspace.shared.frontmostApplication?.processIdentifier != before {
             send(.insertRerouted)
@@ -653,8 +684,9 @@ final class RecordingCoordinator {
         let selected = AccessibilityContext.selectedText()
         contextTask?.cancel()
         contextTask = Task { @MainActor [weak self] in
-            let jpeg = await ScreenCapture.captureRegion(region)
+            let jpeg = PermissionsService.screenRecordingGranted ? await ScreenCapture.captureRegion(region) : nil
             guard let self, !Task.isCancelled else { return }
+            self.circleMissedPicture = jpeg == nil
             self.talkContext = TalkContext(selectedText: selected,
                                            frontmostAppName: appName,
                                            screenshotJPEG: jpeg,
@@ -700,9 +732,25 @@ final class RecordingCoordinator {
             // Re-read: the capture task may have landed since `thread` was built.
             let context = self.talkContext
 
-            // With an API key, the same model that formats dictation answers the
-            // question, and may hand it to an agent instead.
-            if let apiKey = AnthropicAPIFormatter.apiKey() {
+            // The user circled something and there's no picture of it. Answering
+            // anyway gets "I can't see anything" at best and a confident guess at
+            // worst; neither is what they asked.
+            if self.circleMissedPicture {
+                self.circleMissedPicture = false
+                SmartInserter.copyToClipboard(question)
+                if PermissionsService.screenRecordingGranted {
+                    self.send(.answerFailed("Couldn't capture what you circled. Your question is on the clipboard"))
+                } else {
+                    PermissionsService.requestScreenRecording()
+                    self.send(.answerFailed("Circling needs Screen Recording. Turn it on in System Settings, then reopen the app. Your question is on the clipboard"))
+                }
+                return
+            }
+
+            // When dictation is formatted by Claude over the API, the same model and
+            // key answer the question, and may hand it to an agent instead. Any other
+            // formatter means the user picked a Talk provider and gets that.
+            if settings.preferredFormatter == .claude, let apiKey = AnthropicAPIFormatter.apiKey() {
                 let offerHandoff = settings.agentHandoffEnabled
                     && ClaudeCLIFormatter.resolveExecutable(explicitPath: settings.formatterClaudePath) != nil
                 let request = TalkRequest(thread: thread, context: context,

@@ -407,6 +407,15 @@ final class ClaudeAgentRuntime {
 
     /// Tells the run a circled region exists and how to see it. The image itself only
     /// ever travels as MCP image content through `view_selection`, never as a path.
+    /// Without it a run read the whole screen, picked a different window than the one
+    /// the user was talking to, and clicked there.
+    static func placeNote(_ place: String) -> String {
+        "The user was in \(place) when they asked. \"This\", \"here\" and anything the request " +
+        "names without saying where (\"the model\", \"the settings\") refer to that window. " +
+        "Act there unless the request clearly points elsewhere, and if that window isn't " +
+        "where it should be, bring it to the front before clicking."
+    }
+
     static let circledRegionNote = """
         The user circled part of their screen while asking. Call the view_selection \
         tool to see it before acting; "this" and "here" refer to what is in it.
@@ -426,6 +435,9 @@ final class ClaudeAgentRuntime {
         var environment = ClaudeCLIFormatter.childEnvironment()
         environment.removeValue(forKey: "MAX_THINKING_TOKENS")
         environment.removeValue(forKey: "CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING")
+        // Load every proxied tool's definition up front. Deferred, a run spent a
+        // `ToolSearch` round trip before its first click and again for each new tool.
+        environment["ENABLE_TOOL_SEARCH"] = "false"
         return environment
     }
 

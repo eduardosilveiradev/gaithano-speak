@@ -28,11 +28,7 @@ struct AgentDockView: View {
 
     /// The run the open dock shows in full: whatever the user picked, else the one
     /// waiting on them, else the newest.
-    private var selected: AgentRun? {
-        if let id = dock.selectedID, let run = roster.run(id) { return run }
-        if let waiting = roster.nextApproval { return roster.run(waiting.runID) }
-        return roster.runs.last
-    }
+    private var selected: AgentRun? { roster.shownRun(selected: dock.selectedID) }
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
@@ -116,6 +112,9 @@ private struct RunCard: View {
     var onInsert: (String) -> Void
 
     private var t: AgentTranscript { run.transcript }
+    /// A finished run's steps fold away behind one row; the result is what matters now.
+    @State private var stepsOpen = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -175,12 +174,30 @@ private struct RunCard: View {
                     .font(GS.Typeface.caption).foregroundStyle(GS.Palette.attention)
                     .padding(.vertical, 4)
             }
-            ForEach(t.steps) { step in
-                StepLine(step: step,
-                         approval: t.pendingApproval?.call.id == step.call?.id ? t.pendingApproval : nil,
-                         decision: decision(for: step),
-                         fleet: fleet)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            if t.phase.isActive {
+                steps
+            } else if !t.steps.isEmpty {
+                Button {
+                    withAnimation(reduceMotion ? GS.Motion.reduced : GS.Motion.grow) { stepsOpen.toggle() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .rotationEffect(.degrees(stepsOpen ? 90 : 0))
+                        Text(t.steps.count == 1 ? "1 step" : "\(t.steps.count) steps")
+                            .font(GS.Typeface.caption)
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(GS.Palette.text2)
+                    .padding(.leading, 4)
+                    .frame(minHeight: 28)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(stepsOpen ? "Hide steps" : "Show \(t.steps.count) steps")
+                if stepsOpen {
+                    steps.transition(.opacity.combined(with: .move(edge: .top)))
+                }
             }
             if case let .failed(reason) = t.phase {
                 VStack(alignment: .leading, spacing: 4) {
@@ -199,6 +216,16 @@ private struct RunCard: View {
         }
         .animation(GS.Motion.grow, value: t.steps.count)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var steps: some View {
+        ForEach(t.steps) { step in
+            StepLine(step: step,
+                     approval: t.pendingApproval?.call.id == step.call?.id ? t.pendingApproval : nil,
+                     decision: decision(for: step),
+                     fleet: fleet)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+        }
     }
 
     /// The answer, set apart from the progress above it: larger type on its own surface.
