@@ -15,23 +15,13 @@ public enum UtteranceMode: Equatable, Sendable {
     case dictate
     /// Control+Option — transcribe, ask a model, show the answer in a panel.
     case talk
-    /// Left Control + Left Option — transcribe, then hand the task to the agent,
-    /// which reasons and acts through bounded tools while the panel narrates it.
-    ///
-    /// A separate mode rather than a flag on `.talk` because the difference is not
-    /// cosmetic: one reads the screen, the other changes it. Chosen by the chord at
-    /// press time (see `HotkeyChord`), never by a modifier arriving mid-utterance —
-    /// which is why there is no `agentModifierEngaged` to match the other two.
-    case agent
-    /// Control+Option, when the user has pointed that gesture at Claude Code —
-    /// transcribe, then type the words into the terminal running a Claude Code
-    /// session and (optionally) submit them.
+    /// Transcribe, then type the words into the terminal running a Claude Code
+    /// session and (optionally) submit them. No gesture reaches it at present; the
+    /// path is kept and tested for when one does.
     ///
     /// No model of ours ever sees the text, so there is no answer, no panel, and no
     /// thread: this mode's whole job is to deliver the utterance somewhere else and
-    /// get out of the way. It takes the same gesture as `.talk`/`.agent` because it
-    /// is the same intent — "this sentence is for a model, not for the cursor" — just
-    /// with a different model on the other end.
+    /// get out of the way.
     case handoff
 }
 
@@ -42,6 +32,9 @@ public enum ProcessingPhase: Equatable, Sendable {
     case inserting
     /// Talk only: a provider is streaming an answer.
     case answering
+    /// The model asked for an agent. The run has not started: this is the short
+    /// window in which esc cancels it and ⌘↩ types the words instead.
+    case handingOff
 }
 
 /// A transient, self-dismissing user notice.
@@ -150,6 +143,13 @@ public enum DictationEvent: Equatable, Sendable {
     /// through the reducer — it streams onto the coordinator, like `livePartial`.
     case answerReady
     case answerFailed(String)
+    /// The model called `start_agent_mode`. Carries the user's transcript, which is
+    /// what the agent will be given word for word — never the model's rewording.
+    case agentRequested(String)
+    /// The handoff window ran out without esc or ⌘↩: start the run.
+    case handoffDelayElapsed
+    /// ⌘↩ during the handoff window: type the words instead of running them.
+    case typeInsteadRequested
 }
 
 /// Side effects for the coordinator to execute. The reducer never performs I/O.
@@ -175,7 +175,15 @@ public enum Effect: Equatable, Sendable {
     /// Ask the configured Talk provider, streaming the answer into the panel.
     case answer(String)
     /// Hand the transcript to the agent, which reasons and acts through its tools.
+    /// Fire and forget: the run lives outside this reducer, so dictation is free again
+    /// the moment this is emitted.
     case runAgent(String)
+    /// Start / stop the timer that turns the handoff window into a run.
+    case scheduleHandoffDelay
+    case cancelHandoffDelay
+    /// Clean the transcript for insertion without asking the model — the model has
+    /// already been asked, and it answered with a handoff rather than text.
+    case formatWithoutModel(String)
     /// Type the transcript into the terminal running Claude Code. Carries the raw
     /// transcript; the coordinator cleans it on the way out — see
     /// `RecordingCoordinator.handOff(_:)` for why the model formatter is skipped.
@@ -238,6 +246,9 @@ public struct DictationStateMachine: Sendable {
     /// Kept in sync with the `.hideAnswerPanel` effect via `dismissAnswer()` — never
     /// set it directly.
     public private(set) var hasAnswer: Bool
+    /// The request waiting out the handoff window, so the card can show it. Nil
+    /// outside `.processing(.handingOff)`.
+    public private(set) var handoffTask: String?
 
     public init(state: DictationState = .idle,
                 secureInputActive: Bool = false,
@@ -271,7 +282,7 @@ public struct DictationStateMachine: Sendable {
         if case .talkModifierEngaged = event {
             // Never demote an already-upgraded utterance: Control and Shift arrive as
             // separate events, so a Control that lands after Shift must not undo it.
-            if state.isRecording, mode != .handoff, mode != .agent { mode = .talk }
+            if state.isRecording, mode != .handoff { mode = .talk }
             return []
         }
         if case .handoffModifierEngaged = event {
@@ -415,6 +426,35 @@ public struct DictationStateMachine: Sendable {
 
     private mutating func handleProcessing(phase: ProcessingPhase, event: DictationEvent) -> [Effect] {
         switch event {
+        case let .agentRequested(task) where phase == .formatting || (phase == .answering && mode == .talk):
+            let trimmed = task.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Dictation is exempt from the gate on the way in, because a silence
+            // artifact is fine to type. It is not fine to act on, and this is the
+            // moment it would start acting.
+            guard UtteranceGate.isSubstantive(trimmed) else {
+                return dismissAnswer() + [.endTalkThread] + abandonUtterance(notice: .noSpeech)
+            }
+            handoffTask = trimmed
+            state = .processing(.handingOff)
+            return dismissAnswer() + [.endTalkThread, .scheduleHandoffDelay]
+
+        case .handoffDelayElapsed where phase == .handingOff:
+            let task = handoffTask
+            handoffTask = nil
+            state = secureInputActive ? .blockedSecureInput : .idle
+            return task.map { [.runAgent($0)] } ?? []
+
+        case .escPressed where phase == .handingOff:
+            handoffTask = nil
+            state = secureInputActive ? .blockedSecureInput : .idle
+            return [.cancelHandoffDelay]
+
+        case .typeInsteadRequested where phase == .handingOff:
+            guard let task = handoffTask else { return [] }
+            handoffTask = nil
+            state = .processing(.formatting)
+            return [.cancelHandoffDelay, .formatWithoutModel(task)]
+
         case .escPressed:
             // Cancelling mid-answer tears down the panel and the conversation.
             if phase == .answering {
@@ -462,13 +502,6 @@ public struct DictationStateMachine: Sendable {
                 hasAnswer = true
                 state = .processing(.answering)
                 return [.answer(trimmed)]
-            case .agent:
-                // Shares `.answering` and the panel with Talk: from the reducer's side
-                // both are "something long is running and the panel is showing it".
-                // What differs is who executes the effect.
-                hasAnswer = true
-                state = .processing(.answering)
-                return [.runAgent(trimmed)]
             case .handoff:
                 // Nothing comes back, so this ends like a dictation rather than like a
                 // Talk question: `.inserting` → `.insertFinished` → `.persist`. Any

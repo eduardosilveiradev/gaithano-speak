@@ -255,7 +255,6 @@ struct FlowBarView: View {
     private var holdLabel: String {
         switch mode {
         case .talk: return "Asking…"
-        case .agent: return "Agent…"
         case .handoff: return "To Claude Code…"
         case .dictate: return "Listening…"
         }
@@ -272,6 +271,7 @@ struct FlowBarView: View {
         case .processing(.formatting): return "Formatting…"
         case .processing(.answering): return "Thinking…"
         case .processing(.inserting): return "Inserting…"
+        case .processing(.handingOff): return "Handing this to an agent — esc to cancel, ⌘↩ to type it"
         case .answerPresented: return "Answer"
         case .notice(.noSpeech): return "No speech detected"
         case .notice(.error(let m)): return m

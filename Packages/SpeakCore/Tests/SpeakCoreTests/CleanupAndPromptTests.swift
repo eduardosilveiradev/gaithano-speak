@@ -353,3 +353,30 @@ struct StatsTests {
         #expect(DictationStats.wordsPerMinute(words: 10, duration: 0) == 0)
     }
 }
+
+@Suite("Agent handoff prompt")
+struct AgentHandoffPromptTests {
+    @Test("The handoff note extends the base instructions without changing them")
+    func appendsToBase() {
+        let full = AgentHandoff.instructions()
+        #expect(full.hasPrefix(PromptBuilder.instructions))
+        #expect(full.contains(AgentHandoff.toolName))
+    }
+
+    /// The line that keeps a note to a roommate from turning the lights off.
+    @Test("The note keeps text meant for people as text, and defaults to typing")
+    func guardsAgainstMisfires() {
+        #expect(AgentHandoff.promptNote.contains("turn off the lights when you leave"))
+        #expect(AgentHandoff.promptNote.contains("A question is text to be typed"))
+        #expect(AgentHandoff.promptNote.contains("When unsure, return the cleaned text"))
+    }
+
+    /// Haiku explained its routing decision in the reply itself, and the reply is what
+    /// gets typed. Both halves of the fix are pinned: the rule, and the forced tool.
+    @Test("The model may not narrate the handoff, and a forced reply goes through type_text")
+    func noNarration() {
+        #expect(AgentHandoff.promptNote.contains("Never mention the tool"))
+        #expect(AgentHandoff.instructions(forced: true).contains(AgentHandoff.typeToolName))
+        #expect(!AgentHandoff.instructions().contains(AgentHandoff.typeToolName))
+    }
+}

@@ -249,6 +249,110 @@ struct DictationStateMachineTests {
         #expect(down.contains(.startCapture))
     }
 
+    // MARK: - Agent handoff
+
+    /// Drive a press through to a transcript, returning the effects that transcript
+    /// produced.
+    @discardableResult
+    private func runToTranscript(_ m: inout DictationStateMachine, text: String) -> [Effect] {
+        m.handle(.optionDown)
+        m.handle(.minHoldElapsed)
+        m.handle(.optionUp)
+        m.handle(.captureFinished(hasSpeech: true))
+        return m.handle(.transcriptReady(text))
+    }
+
+    private let task = "restart checkout service on staging and tell me if latency drops"
+
+    @Test("A handoff from formatting waits out the window, then runs the transcript")
+    func handoffFromDictation() {
+        var m = DictationStateMachine()
+        runToTranscript(&m, text: task)
+        #expect(m.state == .processing(.formatting))
+
+        let requested = m.handle(.agentRequested(task))
+        #expect(m.state == .processing(.handingOff))
+        #expect(requested == [.endTalkThread, .scheduleHandoffDelay])
+        #expect(m.handoffTask == task)
+
+        let elapsed = m.handle(.handoffDelayElapsed)
+        #expect(elapsed == [.runAgent(task)])
+        // The run lives outside the reducer: dictation is free the moment it starts.
+        #expect(m.state == .idle)
+        #expect(m.handoffTask == nil)
+    }
+
+    @Test("Esc during the window cancels the run before it starts")
+    func escCancelsHandoff() {
+        var m = DictationStateMachine()
+        runToTranscript(&m, text: task)
+        m.handle(.agentRequested(task))
+
+        #expect(m.handle(.escPressed) == [.cancelHandoffDelay])
+        #expect(m.state == .idle)
+        // A late timer must not resurrect it.
+        #expect(m.handle(.handoffDelayElapsed).isEmpty)
+    }
+
+    @Test("⌘↩ during the window types the words instead")
+    func typeInstead() {
+        var m = DictationStateMachine()
+        runToTranscript(&m, text: task)
+        m.handle(.agentRequested(task))
+
+        #expect(m.handle(.typeInsteadRequested) == [.cancelHandoffDelay, .formatWithoutModel(task)])
+        #expect(m.state == .processing(.formatting))
+        #expect(m.handle(.formatReady("Restart.")) == [.insert("Restart.", viaClipboard: false)])
+        #expect(m.handle(.insertFinished) == [.persist])
+        #expect(m.handle(.handoffDelayElapsed).isEmpty)
+    }
+
+    /// Parakeet answers a second of room tone with its best short guess. Typing
+    /// "Thank you." is fine; handing it to something that clicks is not.
+    @Test("Silence artifacts never reach an agent")
+    func silenceNeverStartsARun() {
+        var m = DictationStateMachine()
+        runToTranscript(&m, text: "Thank you.")
+        let effects = m.handle(.agentRequested("Thank you."))
+        #expect(!effects.contains(.scheduleHandoffDelay))
+        #expect(m.state == .notice(.noSpeech))
+    }
+
+    @Test("A Talk answer can hand off too, and takes its panel with it")
+    func handoffFromTalk() {
+        var m = DictationStateMachine()
+        m.handle(.optionDown)
+        m.handle(.talkModifierEngaged)
+        m.handle(.minHoldElapsed)
+        m.handle(.optionUp)
+        m.handle(.captureFinished(hasSpeech: true))
+        m.handle(.transcriptReady(task))
+        #expect(m.hasAnswer)
+
+        let effects = m.handle(.agentRequested(task))
+        #expect(effects == [.hideAnswerPanel, .endTalkThread, .scheduleHandoffDelay])
+        #expect(!m.hasAnswer)
+        #expect(m.state == .processing(.handingOff))
+    }
+
+    @Test("A handoff request outside formatting or answering is ignored")
+    func strayHandoffIgnored() {
+        var m = DictationStateMachine()
+        #expect(m.handle(.agentRequested(task)).isEmpty)
+        m.handle(.optionDown)
+        #expect(m.handle(.agentRequested(task)).isEmpty)
+        #expect(m.state == .recording(.hold, minHoldPassed: false))
+    }
+
+    @Test("A new press during the window is ignored rather than stacking a second utterance")
+    func pressDuringWindowIgnored() {
+        var m = DictationStateMachine()
+        runToTranscript(&m, text: task)
+        m.handle(.agentRequested(task))
+        #expect(m.handle(.optionDown).isEmpty)
+        #expect(m.state == .processing(.handingOff))
+    }
+
     // MARK: - Ignored / no-op transitions
 
     @Test("Stray events in idle are ignored")

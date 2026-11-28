@@ -110,6 +110,7 @@ final class RecordingCoordinator {
     private var noticeTask: Task<Void, Never>?
     private var workTask: Task<Void, Never>?
     private var levelTask: Task<Void, Never>?
+    private var handoffDelayTask: Task<Void, Never>?
 
     /// Called after every state change so the UI can react.
     var onStateChange: ((DictationState) -> Void)?
@@ -171,10 +172,12 @@ final class RecordingCoordinator {
         case .chordUp: send(.optionUp)
         case .otherKeyWhileOptionHeld: send(.otherKeyWhileOptionHeld)
         case .escPressed:
-            // Escape belongs to the agent run while its panel is up. The run may be
-            // parked at an approval with the mic long since closed — a state the
-            // dictation reducer knows nothing about. First press stops the run, second
-            // takes the panel down.
+            // Dictation, the handoff card and an answer come first: they are what the
+            // user is looking at in the centre of the screen.
+            if state.isRecording || state.isProcessing || machine.hasAnswer {
+                send(.escPressed)
+                return
+            }
             if let transcript = agentTranscript {
                 if transcript.phase.isActive {
                     cancelAgentRun()
@@ -188,7 +191,11 @@ final class RecordingCoordinator {
         case .copyAnswer:
             SmartInserter.copyToClipboard(answerText)
         case .insertAnswer:
-            insertAnswerAtCursor()
+            if state == .processing(.handingOff) {
+                send(.typeInsteadRequested)
+            } else {
+                insertAnswerAtCursor()
+            }
         }
     }
 
@@ -209,18 +216,15 @@ final class RecordingCoordinator {
     private func send(_ event: DictationEvent) {
         let effects = machine.handle(event)
         mode = machine.mode
-        // The reducer's `hasAnswer` is what keeps ⌘C / ⌘⏎ / Esc pointed at the answer
-        // rather than at the app underneath, and an agent run needs all of that. What it
-        // must not do is raise the *Talk* panel on top of the agent's own.
-        showsAnswerPanel = machine.hasAnswer && machine.mode != .agent
+        showsAnswerPanel = machine.hasAnswer
         let newState = machine.state
         if newState != state {
             let wasCommitted = state.isCommitted
             state = newState
             hotkeyMonitor.setActive(newState.isRecording || newState.isProcessing)
-            // While an answer is up, ⌘C / ⌘⏎ / Esc belong to the panel, not to
-            // whatever app is underneath.
-            hotkeyMonitor.setAnswerPanelPresented(machine.hasAnswer)
+            // While an answer is up — or the handoff card, whose esc and ⌘↩ are its
+            // whole interface — those keys belong to it, not to the app underneath.
+            hotkeyMonitor.setAnswerPanelPresented(machine.hasAnswer || newState == .processing(.handingOff))
             updateMediaPlayback(wasCommitted: wasCommitted, isCommitted: newState.isCommitted)
             // Once we leave the active window (idle/notice/blocked), tear down the
             // output-level tap until the next dictation.
@@ -271,6 +275,15 @@ final class RecordingCoordinator {
             media.resumeIfPaused()
             currentRaw = raw
             format(raw)
+        case let .formatWithoutModel(raw):
+            currentRaw = raw
+            format(raw, allowModel: false)
+        case .scheduleHandoffDelay:
+            handoffDelayTask = delay(max(0, settings.agentHandoffDelay)) { [weak self] in
+                self?.send(.handoffDelayElapsed)
+            }
+        case .cancelHandoffDelay:
+            handoffDelayTask?.cancel(); handoffDelayTask = nil
         case let .insert(text, viaClipboard):
             currentFinal = text
             insert(text, viaClipboard: viaClipboard)
@@ -411,7 +424,7 @@ final class RecordingCoordinator {
         }
     }
 
-    private func format(_ raw: String) {
+    private func format(_ raw: String, allowModel: Bool = true) {
         // Read the text around the cursor so the model can merge cleanly.
         let context = AccessibilityContext.focusedTextContext()
         let hints = FormattingHints(vocabulary: dictionary.vocabularyHints,
@@ -443,7 +456,8 @@ final class RecordingCoordinator {
                 || settings.preferredFormatter == .localServer
                 || settings.preferredFormatter == .claude
 
-            if settings.formattingEnabled
+            if allowModel
+                && settings.formattingEnabled
                 && usesModel
                 && PromptBuilder.shouldUseModel(for: text, hasSurroundingText: hasSurroundingText)
                 && text.count <= PromptBuilder.maxCharsForModel {
@@ -455,8 +469,20 @@ final class RecordingCoordinator {
                         result = try await localServer.format(text, hints: hints, config: config)
                     } else if settings.preferredFormatter == .claude,
                               let apiKey = AnthropicAPIFormatter.apiKey() {
-                        result = try await AnthropicAPIFormatter().format(
-                            text, hints: hints, model: settings.formatterClaudeModel, apiKey: apiKey)
+                        let reply = try await AnthropicAPIFormatter().format(
+                            text, hints: hints, model: settings.formatterClaudeModel, apiKey: apiKey,
+                            offerHandoff: settings.agentHandoffEnabled)
+                        switch reply {
+                        case let .text(formatted):
+                            result = formatted
+                        case .agentHandoff:
+                            // The user's words after the dictionary pass, untouched by the
+                            // model — that is what the agent is given. Nothing is learned:
+                            // there is no "written" half to compare against.
+                            if Task.isCancelled { return }
+                            self.send(.agentRequested(text))
+                            return
+                        }
                     } else if settings.preferredFormatter == .claude {
                         let config = ClaudeCLIFormatter.Config(
                             model: settings.formatterClaudeModel,
@@ -735,25 +761,17 @@ final class RecordingCoordinator {
         // agent press. While a transcript exists, the panel is up and Esc closes it.
         hotkeyMonitor.setActive(state.isRecording || state.isProcessing || agentTranscript != nil)
 
-        // The reducer parked in `.processing(.answering)` when `.runAgent` was emitted
-        // and has no other way out. Miss this and the dictation hotkey stays dead for
-        // the rest of the session — the single most expensive bug this wiring can have.
+        // The run lives outside the dictation reducer, so its endings only have to end
+        // the run — the hotkey was never parked waiting on it.
         switch event {
         case let .responseFinished(text):
             endAgentRun()
-            // So ⌘C and ⌘⏎ act on the agent's answer, the same as a Talk one.
-            answerText = text
-            send(.answerReady)
             // Speech happens here and not on `.responseDelta`: the deltas include the
             // model narrating intermediate turns ("Opening Safari…"), and the spec
             // allows only the user-facing answer to be read aloud.
             speakAnswer(text)
-        case let .failed(reason):
+        case .failed, .cancelled:
             endAgentRun()
-            send(.answerFailed(reason))
-        case .cancelled:
-            endAgentRun()
-            if state.isProcessing { send(.escPressed) }
         default:
             break
         }
