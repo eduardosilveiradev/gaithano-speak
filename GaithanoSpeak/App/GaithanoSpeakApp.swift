@@ -72,8 +72,8 @@ struct MenuContent: View {
             Divider()
 
             Button("Settings…") {
-                WindowManager.present(id: "settings", title: "Gaithano Speak — Settings",
-                                      size: NSSize(width: 460, height: 420)) {
+                WindowManager.present(id: "settings", title: "Gaithano Speak Settings",
+                                      size: NSSize(width: 700, height: 520)) {
                     SettingsView(environment: environment)
                 }
             }
