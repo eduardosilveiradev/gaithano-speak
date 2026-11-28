@@ -35,7 +35,7 @@ struct AgentPanelView: View {
             header
             if let notice = transcript.escalationNotice { escalationRow(notice) }
             if transcript.allowAllForRun { allowAllBanner }
-            if isListening || !transcript.partialTranscript.isEmpty { liveRow }
+            if isListening { liveRow }
 
             if hasTranscriptContent { transcriptScroll }
 
@@ -150,11 +150,9 @@ struct AgentPanelView: View {
                 Image(systemName: "waveform")
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.6))
-                Text(transcript.partialTranscript.isEmpty ? "Listening…" : transcript.partialTranscript)
+                Text("Listening…")
                     .font(.system(size: 11, weight: .regular, design: .monospaced))
-                    .foregroundStyle(.white.opacity(transcript.partialTranscript.isEmpty ? 0.5 : 0.9))
-                    .lineLimit(2)
-                    .truncationMode(.head)
+                    .foregroundStyle(.white.opacity(0.5))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             Rectangle().fill(.white.opacity(0.1)).frame(height: 1)
@@ -491,7 +489,6 @@ enum AgentPanelPreviewData {
     static var listening: AgentTranscript {
         var t = working
         t.phase = .listening
-        t.partialTranscript = "and can you also close the blinds in the"
         return t
     }
 

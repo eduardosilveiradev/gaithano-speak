@@ -45,9 +45,9 @@ struct OnboardingView: View {
                 modelControl
             }
 
-            step(number: 4, title: "Keyboard tip", granted: nil,
-                 detail: "If you pick the 🌐/Fn key, set it to “Do Nothing” so it doesn’t open emoji or Dictation.") {
-                Button("Open Keyboard Settings") { PermissionsService.openKeyboardSettings() }
+            step(number: 4, title: "Try it", granted: nil,
+                 detail: "Hold left Control and left Option, say a sentence, and let go. Your words are typed wherever the cursor is.") {
+                EmptyView()
             }
 
             Spacer()

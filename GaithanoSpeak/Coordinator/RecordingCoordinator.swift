@@ -11,13 +11,9 @@ final class RecordingCoordinator {
     // Observable surface for the overlay + menu bar.
     private(set) var state: DictationState = .idle
     private(set) var audioLevel: Float = 0
-    /// Live "ghost text" from the streaming preview model, shown in the overlay's
-    /// transcription bubble while the user is still speaking. Empty when idle or
-    /// when the preview model isn't available.
-    private(set) var livePartial: String = ""
-    /// The Talk answer as it streams in, shown in the answer panel. Mirrors the
-    /// `livePartial` pattern deliberately: streaming deltas must NOT go through the
-    /// reducer — they'd flood it and make its transitions non-deterministic.
+    /// The Talk answer as it streams in, shown in the answer panel. Streaming deltas
+    /// deliberately do NOT go through the reducer — they'd flood it and make its
+    /// transitions non-deterministic.
     private(set) var answerText: String = ""
     /// Which mode the current (or just-finished) utterance is in, for the overlay.
     private(set) var mode: UtteranceMode = .dictate
@@ -52,7 +48,6 @@ final class RecordingCoordinator {
     private let deterministic = DeterministicCleanup()
     private let inserter = SmartInserter()
     private let media = MediaPlaybackController()
-    private let streaming = StreamingTranscriber()
     private let database: AppDatabase
     private let hotkeyMonitor: HotkeyMonitor
     private let timings = DictationTimings()
@@ -115,7 +110,6 @@ final class RecordingCoordinator {
     private var noticeTask: Task<Void, Never>?
     private var workTask: Task<Void, Never>?
     private var levelTask: Task<Void, Never>?
-    private var streamTask: Task<Void, Never>?
 
     /// Called after every state change so the UI can react.
     var onStateChange: ((DictationState) -> Void)?
@@ -173,10 +167,7 @@ final class RecordingCoordinator {
 
     func handleHotkey(_ event: HotkeyEvent) {
         switch event {
-        case .chordDown(.dictation): send(.optionDown)
-        case .chordDown(.agent): send(.agentDown)
-        // Which chord came up doesn't matter: only one can be held at a time, and
-        // releasing it always means "I'm done speaking".
+        case .chordDown: send(.optionDown)
         case .chordUp: send(.optionUp)
         case .otherKeyWhileOptionHeld: send(.otherKeyWhileOptionHeld)
         case .escPressed:
@@ -213,12 +204,6 @@ final class RecordingCoordinator {
         dictionary = (try? database.personalDictionary()) ?? PersonalDictionary()
     }
 
-    /// Kick off the (best-effort) download/load of the streaming preview model.
-    /// Safe to call repeatedly; failures leave the live bubble silently disabled.
-    func prepareLivePreview() {
-        Task { await streaming.prepare() }
-    }
-
     // MARK: - Reducer driver
 
     private func send(_ event: DictationEvent) {
@@ -237,11 +222,9 @@ final class RecordingCoordinator {
             // whatever app is underneath.
             hotkeyMonitor.setAnswerPanelPresented(machine.hasAnswer)
             updateMediaPlayback(wasCommitted: wasCommitted, isCommitted: newState.isCommitted)
-            // Once we leave the active window (idle/notice/blocked), drop the live
-            // preview text so a stale transcript doesn't linger in the bubble, and
-            // tear down the output-level tap until the next dictation.
+            // Once we leave the active window (idle/notice/blocked), tear down the
+            // output-level tap until the next dictation.
             if !newState.isRecording && !newState.isProcessing {
-                livePartial = ""
                 media.endMonitoring()
             }
             onStateChange?(newState)
@@ -354,7 +337,6 @@ final class RecordingCoordinator {
         pendingSamples = []
         currentRaw = ""; currentFinal = ""
         pendingLearning = nil
-        livePartial = ""
         // Pre-fill the waveform buffer so it spans the pill immediately instead of
         // visibly "filling up" like a progress bar.
         levelHistory = Array(repeating: 0, count: waveformBarCount)
@@ -393,32 +375,7 @@ final class RecordingCoordinator {
             }
             self?.audioLevel = 0
         }
-        startLivePreview()
         maxDurationTask = delay(timings.maxDuration) { [weak self] in self?.send(.maxDurationReached) }
-    }
-
-    /// Feed the recorder's live chunks into the streaming preview model and mirror
-    /// its partial transcripts into `livePartial`. The chunk stream finishes when
-    /// `recorder.stop()` is called, which ends the loop and flushes the session.
-    private func startLivePreview() {
-        let chunks = recorder.sampleChunks
-        streamTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.streaming.begin { [weak self] partial in
-                Task { @MainActor in self?.setLivePartial(partial) }
-            }
-            for await chunk in chunks {
-                await self.streaming.append(chunk)
-            }
-            await self.streaming.end()
-        }
-    }
-
-    /// Only surface preview text while this utterance is still active; late
-    /// callbacks arriving after we've gone idle are dropped.
-    private func setLivePartial(_ text: String) {
-        guard state.isRecording || state.isProcessing else { return }
-        livePartial = text
     }
 
     private func stopCapture(discard: Bool) {

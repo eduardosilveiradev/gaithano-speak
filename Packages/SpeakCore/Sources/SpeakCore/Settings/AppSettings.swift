@@ -2,11 +2,11 @@ import Foundation
 
 /// Which physical key(s) arm dictation.
 ///
-/// Adding Control to whichever choice is active upgrades the utterance to Talk, so
-/// no option here may itself require Control — that gesture is spoken for.
+/// There is one chord today (`HotkeyChord.dictation`); this enum survives so stored
+/// preferences keep decoding, and so a future choice has somewhere to live.
 public enum HotkeyChoice: String, Codable, Sendable, CaseIterable {
-    /// Right Command + Right Option. The raw value is from when the chord was right
-    /// Control + Option, kept so stored preferences still decode.
+    /// Left Control + Left Option. The raw value predates two moves of the chord
+    /// (right ⌃⌥, then right ⌘⌥) and is kept so stored preferences still decode.
     case rightControlRightOption
     case eitherOption
     case leftOption
@@ -19,7 +19,7 @@ public enum HotkeyChoice: String, Codable, Sendable, CaseIterable {
 
     public var displayName: String {
         switch self {
-        case .rightControlRightOption: return "Right Command + Right Option (⌘⌥)"
+        case .rightControlRightOption: return "Left Control + Left Option (⌃⌥)"
         case .eitherOption: return "Either Option (⌥)"
         case .leftOption: return "Left Option (⌥)"
         case .rightOption: return "Right Option (⌥)"

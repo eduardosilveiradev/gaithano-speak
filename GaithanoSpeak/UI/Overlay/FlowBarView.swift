@@ -7,8 +7,6 @@ import SpeakCore
 struct FlowBarView: View {
     var state: DictationState
     var level: Float
-    /// Live "ghost text" from the streaming preview model.
-    var partial: String = ""
     /// 0→1 fill for the pre-commit "arming" progress bar.
     var arming: Double = 0
     /// Rolling history of recent audio levels (oldest → newest) for the waveform.
@@ -23,19 +21,10 @@ struct FlowBarView: View {
     var showsAnswerPanel: Bool = false
     /// Earlier turns in this thread, oldest first.
     var history: [TalkTurn] = []
-    /// Whether the Agent Mode panel is on screen above the pill. It draws its own live
-    /// transcription, so the bubble below would be a second copy of the same words —
-    /// but the pill stays, because its waveform is the only cue that the mic is
-    /// actually hearing something and the panel has no equivalent.
+    /// Whether the Agent Mode panel is on screen above the pill. The pill stays
+    /// regardless: its waveform is the only cue that the mic is actually hearing
+    /// something, and the panel has no equivalent.
     var showsAgentPanel: Bool = false
-
-    /// Show the transcription bubble only when there's live text and we're still
-    /// in an active utterance.
-    private var showsPartial: Bool {
-        !partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && (state.isRecording || state.isProcessing)
-            && !showsAgentPanel
-    }
 
     /// A follow-up has committed and we're capturing audio. Deliberately false during
     /// the grace window: showing "Listening…" there would break the rule that nothing
@@ -55,17 +44,13 @@ struct FlowBarView: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            // The panel takes over status duty when it's up, so the pill and the
-            // transcription bubble would only be a second copy of the same thing.
-            if !showsAnswerPanel {
-                pill
-                if showsPartial { partialPill }
-            }
+            // The panel takes over status duty when it's up, so the pill would only be
+            // a second copy of the same thing.
+            if !showsAnswerPanel { pill }
             if showsAnswerPanel { answerPanel }
         }
         .foregroundStyle(.white)
         .font(.system(size: 12, weight: .medium, design: .monospaced))
-        .animation(.easeInOut(duration: 0.15), value: showsPartial)
         .animation(.easeInOut(duration: 0.18), value: showsAnswerPanel)
         .animation(.easeInOut(duration: 0.18), value: followUpActive)
     }
@@ -99,7 +84,7 @@ struct FlowBarView: View {
                     hint("⌘↩", "Insert")
                     hint("esc", "Close")
                     Spacer()
-                    Text("hold ⌥ to ask again")
+                    Text("hold ⌃⌥ to follow up")
                         .font(.system(size: 10))
                         .foregroundStyle(.white.opacity(0.35))
                 }
@@ -118,7 +103,7 @@ struct FlowBarView: View {
     }
 
     /// The panel's own listening UI: a waveform (or spinner, once we're past the mic)
-    /// alongside the live words, sitting above the answer it's following up on.
+    /// and a status line, sitting above the answer it's following up on.
     private var followUpHeader: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 10) {
@@ -127,11 +112,10 @@ struct FlowBarView: View {
                 } else {
                     ProgressView().controlSize(.small).tint(.white)
                 }
-                Text(partial.isEmpty ? label : partial)
+                Text(label)
                     .font(.system(size: 11, weight: .regular, design: .monospaced))
-                    .foregroundStyle(.white.opacity(partial.isEmpty ? 0.55 : 0.9))
+                    .foregroundStyle(.white.opacity(0.55))
                     .lineLimit(1)
-                    .truncationMode(.head)
                 Spacer(minLength: 0)
             }
             Rectangle()
@@ -228,23 +212,6 @@ struct FlowBarView: View {
         }
     }
 
-    /// The live transcription bubble below the main pill. Fixed width so the overlay
-    /// doesn't jitter as words stream in; head-truncated to keep the most recent
-    /// words visible.
-    private var partialPill: some View {
-        Text(partial)
-            .font(.system(size: 12, weight: .regular, design: .monospaced))
-            .foregroundStyle(.white.opacity(0.85))
-            .lineLimit(1)
-            .truncationMode(.head)
-            .frame(width: 240, alignment: .leading)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(pillBackground)
-            .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
-            .transition(.opacity.combined(with: .move(edge: .top)))
-    }
-
     private var pillBackground: some View {
         Capsule(style: .continuous)
             .fill(.black.opacity(0.85))
@@ -296,7 +263,7 @@ struct FlowBarView: View {
 
     private var label: String {
         switch state {
-        case .idle: return "Press right ⌃⌥ to speak"
+        case .idle: return "Hold left ⌃⌥ to speak"
         case .blockedSecureInput: return "Secure input active"
         case .recording(.hold, _): return holdLabel
         case .recording(.locked, _): return "Listening (hands-free)…"

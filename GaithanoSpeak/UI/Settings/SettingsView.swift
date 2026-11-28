@@ -11,21 +11,13 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("Dictation") {
-                Picker("Push-to-talk key", selection: bind(\.hotkey)) {
-                    ForEach(HotkeyChoice.allCases, id: \.self) { choice in
-                        Text(choice.displayName).tag(choice)
-                    }
-                }
-                if environment.settings.hotkey == .fn {
-                    Text("Set System Settings → Keyboard → “Press 🌐 key to” → Do Nothing, and turn off the double-press Dictation shortcut so they don’t collide.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                LabeledContent("Hold to talk", value: "Left ⌃ + left ⌥")
                 Toggle("Hands-free lock (double-tap)", isOn: bind(\.handsFreeEnabled))
                 Toggle("Play start/stop sounds", isOn: bind(\.playSounds))
                 Toggle("Pause other audio while listening", isOn: bind(\.pauseAudioWhileListening))
                 Text("Sends the play/pause media key (needs Accessibility). Only fires when audio is actually playing, so it won’t start music when nothing was on.")
                     .font(.caption).foregroundStyle(.secondary)
-                Text("Dictation starts the instant you press the key. The trade-off: Option combos like ⌥← or Raycast’s shortcuts will also start one — tap esc, or just let it transcribe nothing.")
+                Text("Listening starts the instant you press the keys, so other apps’ ⌃⌥ shortcuts on the left side start it too. Press esc, or just don’t speak, and nothing happens.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 

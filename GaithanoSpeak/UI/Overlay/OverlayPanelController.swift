@@ -62,14 +62,14 @@ final class OverlayPanelController {
     /// Render the given state; show or hide the panel appropriately. The pill sits at
     /// the bottom-center of the screen under the mouse (a full-screen click-through
     /// panel with the Flow Bar anchored near the bottom), rather than following the cursor.
-    func update(state: DictationState, level: Float, partial: String = "", arming: Double = 0,
+    func update(state: DictationState, level: Float, arming: Double = 0,
                 levels: [Float] = [], mode: UtteranceMode = .dictate, answerText: String = "",
                 showsAnswerPanel: Bool = false, history: [TalkTurn] = []) {
         let frame = activeScreenFrame()
         if panel.frame != frame { panel.setFrame(frame, display: true) }
 
         hostingView.rootView = AnyView(
-            FlowBarView(state: state, level: level, partial: partial, arming: arming,
+            FlowBarView(state: state, level: level, arming: arming,
                         levels: levels, mode: mode, answerText: answerText,
                         showsAnswerPanel: showsAnswerPanel, history: history,
                         showsAgentPanel: agentPresented)

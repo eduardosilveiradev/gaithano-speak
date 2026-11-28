@@ -5,8 +5,7 @@ import SpeakCore
 
 /// Events the hotkey layer emits (a subset of `DictationEvent`).
 enum HotkeyEvent: Sendable {
-    /// One of the two chords went down. Which one decides where the utterance goes,
-    /// and it is fixed at this moment — see `HotkeyChord`.
+    /// The chord went down — see `HotkeyChord`.
     case chordDown(HotkeyChord)
     case chordUp(HotkeyChord)
     case otherKeyWhileOptionHeld
@@ -44,7 +43,7 @@ enum HotkeyApprovalEvent: Sendable {
     }
 }
 
-/// Watches for the two push-to-talk chords system-wide using an active `CGEventTap`
+/// Watches for the push-to-talk chord system-wide using an active `CGEventTap`
 /// on a dedicated run-loop thread. Never consumes a modifier (so ⌃⌥-combos keep
 /// working); consumes Esc only while a dictation is active, and the bare letters
 /// `Y` / `N` / `A` only while an Agent Mode approval is actually pending.
@@ -218,7 +217,7 @@ final class HotkeyMonitor: @unchecked Sendable {
                     emit(.copyAnswer)
                     return true
                 }
-                // ⌘⏎ rather than ⌥⏎: Option is the dictation key, so holding it would
+                // ⌘⏎ rather than ⌥⏎: Option is half the dictation chord, so holding it would
                 // start a new recording before Return ever arrived.
                 if keyCode == Self.kReturn && flags.contains(.maskCommand) {
                     emit(.insertAnswer)
@@ -255,11 +254,11 @@ final class HotkeyMonitor: @unchecked Sendable {
         return false
     }
 
-    /// Read left/right Control and Option, and right Command, out of an event's flags.
+    /// Read left/right Control and Option out of an event's flags.
     ///
     /// `.maskControl` / `.maskAlternate` are set by *either* side and so cannot tell
-    /// ⌃⌥ on the right from ⌃⌥ on the left — which is the entire distinction between
-    /// dictating and running the agent. The device-dependent bits below
+    /// ⌃⌥ on the left (dictation) from ⌃⌥ on the right (left free for every other
+    /// app's shortcuts). The device-dependent bits below
     /// (`NX_DEVICEL*` / `NX_DEVICER*`, from `IOKit/hidsystem/IOLLEvent.h`) are the
     /// only place that side survives in a `CGEvent`.
     private static func heldModifiers(in flags: CGEventFlags) -> HeldModifiers {
@@ -269,7 +268,6 @@ final class HotkeyMonitor: @unchecked Sendable {
         if raw & 0x0000_2000 != 0 { held.insert(.rightControl) }
         if raw & 0x0000_0020 != 0 { held.insert(.leftOption) }
         if raw & 0x0000_0040 != 0 { held.insert(.rightOption) }
-        if raw & 0x0000_0010 != 0 { held.insert(.rightCommand) }
         return held
     }
 

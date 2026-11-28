@@ -11,7 +11,7 @@ public enum RecordingMode: Equatable, Sendable {
 /// there's a transcript. Keeping it out of the state payload means every existing
 /// dictation transition stays untouched.
 public enum UtteranceMode: Equatable, Sendable {
-    /// Plain Option — transcribe, format, insert at the cursor.
+    /// The default — transcribe, format, insert at the cursor.
     case dictate
     /// Control+Option — transcribe, ask a model, show the answer in a panel.
     case talk
@@ -116,11 +116,6 @@ public enum DictationState: Equatable, Sendable {
 /// free of any clock.
 public enum DictationEvent: Equatable, Sendable {
     case optionDown
-    /// The agent chord went down. A sibling of `.optionDown` rather than a mode
-    /// argument on it, because the two chords genuinely differ in one place —
-    /// pressing the agent chord while an agent run is still working restarts it,
-    /// while pressing the dictation chord leaves that run alone.
-    case agentDown
     case optionUp
     case escPressed
     /// A non-Option key was pressed while Option was physically held — the user
@@ -323,8 +318,6 @@ public struct DictationStateMachine: Sendable {
         switch event {
         case .optionDown:
             return beginCapture(as: .dictate)
-        case .agentDown:
-            return beginCapture(as: .agent)
         default:
             return []
         }
@@ -378,10 +371,8 @@ public struct DictationStateMachine: Sendable {
             state = hasAnswer ? .answerPresented : .idle
             return [.stopCaptureDiscard, .passThroughModifier]
 
-        case (.locked, .optionDown), (.locked, .agentDown):
-            // A press of either chord in locked mode stops dictation. Either, because
-            // the gesture that ends a hands-free session is "press again", and a user
-            // who reached for the wrong side wants it stopped, not restarted.
+        case (.locked, .optionDown):
+            // In locked mode, pressing the chord again is how a hands-free session ends.
             state = .processing(.transcribing)
             return [.stopCapture, .playStopSound]
 
@@ -401,7 +392,7 @@ public struct DictationStateMachine: Sendable {
 
     private mutating func handleAwaitingLockTap(_ event: DictationEvent) -> [Effect] {
         switch event {
-        case .optionDown, .agentDown:
+        case .optionDown:
             // Second press within the window → lock hands-free. Audio continues.
             // The mode was set by the first press and is deliberately left alone.
             // This is the commit point for the double-tap gesture.
@@ -424,18 +415,6 @@ public struct DictationStateMachine: Sendable {
 
     private mutating func handleProcessing(phase: ProcessingPhase, event: DictationEvent) -> [Effect] {
         switch event {
-        case .agentDown where phase == .answering && mode == .agent:
-            // A second agent request while the first is still working replaces it:
-            // the user watched it go wrong and is correcting it, and queueing the
-            // correction behind the run it is meant to stop would be the worst of
-            // both. The panel stays up — `hasAnswer` is untouched — so the run being
-            // replaced is still visible while the replacement is spoken.
-            //
-            // Only the agent chord does this. The dictation chord falls through to
-            // `default` and is ignored, so dictating into a document mid-run does not
-            // silently kill the run.
-            return [.cancelWork] + beginCapture(as: .agent)
-
         case .escPressed:
             // Cancelling mid-answer tears down the panel and the conversation.
             if phase == .answering {
@@ -566,11 +545,6 @@ public struct DictationStateMachine: Sendable {
             // the transcript lands instead.
             return beginCapture(as: .dictate)
 
-        case .agentDown where !secureInputActive:
-            // Same reasoning, and more of it: a follow-up task is almost always about
-            // what the last run left on screen.
-            return beginCapture(as: .agent)
-
         default:
             return []
         }
@@ -584,8 +558,6 @@ public struct DictationStateMachine: Sendable {
         case .optionDown where !secureInputActive:
             // Start a new (provisional) dictation, dismissing the notice.
             return beginCapture(as: .dictate)
-        case .agentDown where !secureInputActive:
-            return beginCapture(as: .agent)
         default:
             return []
         }

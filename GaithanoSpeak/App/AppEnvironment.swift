@@ -124,7 +124,6 @@ final class AppEnvironment {
             guard let self else { return }
             self.updateAgentPanel()
             self.overlay.update(state: state, level: self.coordinator.audioLevel,
-                                partial: self.coordinator.livePartial,
                                 arming: self.coordinator.armingProgress,
                                 levels: self.coordinator.levelHistory,
                                 mode: self.coordinator.mode,
@@ -179,7 +178,6 @@ final class AppEnvironment {
                     coordinator.pushWaveformSample()
                     updateAgentPanel()
                     overlay.update(state: coordinator.state, level: coordinator.audioLevel,
-                                   partial: coordinator.livePartial,
                                    arming: coordinator.armingProgress,
                                    levels: coordinator.levelHistory,
                                    mode: coordinator.mode,
@@ -199,9 +197,6 @@ final class AppEnvironment {
 
     func prepareModels() {
         Task { await modelManager.prepareIfNeeded() }
-        // Best-effort: warm up the separate streaming preview model in the
-        // background so the live transcription bubble has ghost text ready.
-        coordinator.prepareLivePreview()
     }
 
     // MARK: - Data actions
