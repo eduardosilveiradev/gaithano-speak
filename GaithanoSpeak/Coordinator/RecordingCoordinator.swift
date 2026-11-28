@@ -21,6 +21,12 @@ final class RecordingCoordinator {
     /// `hasAnswer` rather than `state.showsAnswerPanel`, because during a follow-up
     /// the state is `.recording` while the panel must stay on screen.
     private(set) var showsAnswerPanel = false
+    /// The lasso being drawn, in global CoreGraphics coordinates, for the overlay.
+    private(set) var lassoPoints: [CGPoint] = []
+    /// Where the drawn lasso is in its life: being drawn, settled into a highlight while
+    /// the question is answered, or fading once the answer (or a handoff) has it.
+    private(set) var lassoPhase: LassoPhase = .none
+    enum LassoPhase: Equatable { case none, drawing, settled, fading }
     /// Earlier turns in this Talk thread, shown beneath the current answer so a
     /// follow-up has visible context. Snapshotted when a question starts rather than
     /// read from `talkThread` live — the thread gains the new answer on completion,
@@ -54,6 +60,9 @@ final class RecordingCoordinator {
     /// Which app was frontmost when the current utterance began. If an agent has moved
     /// focus by the time the text is ready, typing would land in the agent's window.
     private var captureFrontmostPID: pid_t?
+    /// The circled region of a question that became a handoff, for the agent to see.
+    private var handoffRegion: Data?
+    private var lassoFadeTask: Task<Void, Never>?
 
     var settings: AppSettings
     private var dictionary = PersonalDictionary()
@@ -168,6 +177,18 @@ final class RecordingCoordinator {
             // would copy a stale answer over the user's clipboard.
             guard state != .processing(.handingOff) else { return }
             SmartInserter.copyToClipboard(answerText)
+        case let .lassoBegan(point):
+            lassoFadeTask?.cancel()
+            lassoPoints = [point]
+            lassoPhase = .drawing
+        case let .lassoMoved(point):
+            // Every event would be thousands of points on a long stroke; a point and a
+            // half apart is finer than the stroke is wide.
+            if let last = lassoPoints.last, hypot(point.x - last.x, point.y - last.y) < 1.5 { return }
+            lassoPoints.append(point)
+        case let .lassoEnded(point):
+            lassoPoints.append(point)
+            finishLasso()
         case .insertAnswer:
             if state == .processing(.handingOff) {
                 send(.typeInsteadRequested)
@@ -200,6 +221,13 @@ final class RecordingCoordinator {
             let wasCommitted = state.isCommitted
             state = newState
             hotkeyMonitor.setActive(newState.isRecording || newState.isProcessing)
+            hotkeyMonitor.setLassoArmed(newState.isRecording,
+                                        handsFree: newState == .recording(.locked, minHoldPassed: true))
+            // The circle has done its job once nothing is listening or thinking about it.
+            if !newState.isRecording && newState != .processing(.transcribing)
+                && newState != .processing(.answering) {
+                fadeLasso()
+            }
             // While an answer is up — or the handoff card, whose esc and ⌘↩ are its
             // whole interface — those keys belong to it, not to the app underneath.
             hotkeyMonitor.setAnswerPanelPresented(machine.hasAnswer || newState == .processing(.handingOff))
@@ -294,7 +322,9 @@ final class RecordingCoordinator {
             media.resumeIfPaused()
             // The cap was checked before the handoff was accepted, so this only fails
             // if something else filled the last slot inside the window.
-            if !agents.start(task: task) {
+            let region = handoffRegion
+            handoffRegion = nil
+            if !agents.start(task: task, region: region) {
                 SmartInserter.copyToClipboard(task)
                 Log.agent.error("Agent cap reached inside the handoff window; request copied to the clipboard")
             }
@@ -597,21 +627,40 @@ final class RecordingCoordinator {
 
     // MARK: - Talk
 
-    /// Read the ambient context — selection, app name, optional screenshot — once per
-    /// Talk thread. Follow-ups reuse it: the user is looking at the same thing, and
-    /// re-capturing on every question would re-send the image cost each time.
-    private func captureTalkContextIfNeeded() {
-        guard talkContext == .none, contextTask == nil else { return }
-        let wantsVision = settings.talkVisionEnabled
+    // MARK: - Circle to ask
+
+    /// A stroke ended. Big enough to be a circle, it makes this utterance a question
+    /// about the region, and the region is captured now — while the user is still
+    /// speaking — so the picture is ready by the time the words are.
+    private func finishLasso() {
+        guard let region = Lasso.region(for: lassoPoints), state.isRecording else {
+            lassoPoints = []
+            lassoPhase = .none
+            return
+        }
+        lassoPhase = .settled
+        send(.regionSelected)
+
         let appName = NSWorkspace.shared.frontmostApplication?.localizedName
         let selected = AccessibilityContext.selectedText()
-
+        contextTask?.cancel()
         contextTask = Task { @MainActor [weak self] in
-            let shot = wantsVision ? await ScreenCapture.screenJPEG() : nil
+            let jpeg = await ScreenCapture.captureRegion(region)
             guard let self, !Task.isCancelled else { return }
             self.talkContext = TalkContext(selectedText: selected,
                                            frontmostAppName: appName,
-                                           screenshotJPEG: shot)
+                                           screenshotJPEG: jpeg,
+                                           isCircledRegion: jpeg != nil)
+        }
+    }
+
+    private func fadeLasso() {
+        guard lassoPhase == .drawing || lassoPhase == .settled else { return }
+        lassoPhase = .fading
+        lassoFadeTask?.cancel()
+        lassoFadeTask = delay(0.6) { [weak self] in
+            self?.lassoPoints = []
+            self?.lassoPhase = .none
         }
     }
 
@@ -642,6 +691,43 @@ final class RecordingCoordinator {
 
             // Re-read: the capture task may have landed since `thread` was built.
             let context = self.talkContext
+
+            // With an API key, the same model that formats dictation answers the
+            // question, and may hand it to an agent instead.
+            if let apiKey = AnthropicAPIFormatter.apiKey() {
+                let offerHandoff = settings.agentHandoffEnabled
+                    && ClaudeCLIFormatter.resolveExecutable(explicitPath: settings.formatterClaudePath) != nil
+                let request = TalkRequest(thread: thread, context: context,
+                                          systemPrompt: TalkPromptBuilder.systemPrompt(for: context, offerHandoff: offerHandoff))
+                do {
+                    let reply = try await AnthropicTalkProvider().answer(
+                        request, model: settings.formatterClaudeModel, apiKey: apiKey,
+                        offerHandoff: offerHandoff,
+                        onDelta: { [weak self] delta in Task { @MainActor in self?.appendAnswerDelta(delta) } })
+                    if Task.isCancelled { return }
+                    switch reply {
+                    case let .answer(full):
+                        self.talkThread = thread + [TalkTurn(role: .assistant, text: full)]
+                        self.answerText = full
+                        self.send(.answerReady)
+                        self.speakAnswer(full)
+                    case .agentHandoff:
+                        if self.agents.canStart {
+                            self.handoffRegion = context.isCircledRegion ? context.screenshotJPEG : nil
+                            self.send(.agentRequested(question))
+                        } else {
+                            self.send(.agentUnavailable("Three agents are already running, so it's on your clipboard"))
+                        }
+                    }
+                } catch {
+                    if Task.isCancelled { return }
+                    let reason = Self.describe(error)
+                    Log.talk.error("Talk failed: \(reason, privacy: .public)")
+                    self.send(.answerFailed(reason))
+                }
+                return
+            }
+
             let request = TalkRequest(thread: thread,
                                       context: context,
                                       systemPrompt: TalkPromptBuilder.systemPrompt(for: context))
@@ -794,7 +880,7 @@ final class RecordingCoordinator {
         guard case .processing(.answering) = state else { return }
         // The first token of a new answer replaces the old one; everything after
         // appends to it.
-        if !streamStarted { answerText = ""; streamStarted = true }
+        if !streamStarted { answerText = ""; streamStarted = true; fadeLasso() }
         answerText += delta
         speakStreamingDelta(delta)
     }

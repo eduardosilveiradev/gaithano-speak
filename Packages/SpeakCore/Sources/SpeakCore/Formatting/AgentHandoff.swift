@@ -39,6 +39,16 @@ public enum AgentHandoff {
         typed into the speaker's document.
         """
 
+    /// The Talk version: here the user is asking, so answering is the job, and the tool
+    /// is for the requests an answer can't satisfy.
+    public static let talkNote = """
+        You also have one tool, start_agent_mode. Call it instead of answering only when \
+        the user is asking you to DO something on their computer that takes acting in \
+        apps, the browser, files, or smart-home devices: "book this", "send this to \
+        Sam", "open this in Safari". Anything you can answer, explain, or rewrite in \
+        text, answer yourself. When you call it, write nothing else.
+        """
+
     /// The companion tool for a reply that must be a tool call. With the handoff on
     /// offer, Haiku sometimes deliberated in the open — "This reads like a note to a
     /// roommate, so I'll return the text" — and that sentence was the reply, about to be

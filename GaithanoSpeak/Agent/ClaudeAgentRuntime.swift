@@ -94,7 +94,9 @@ final class ClaudeAgentRuntime {
     /// Begin a request. Any turn still running is killed first: the spec makes a new
     /// spoken request a cancellation, and two Claudes acting on one screen is worse
     /// than either alone.
-    func start(request text: String) {
+    /// `note` is context for the model only — "the user circled part of the screen" —
+    /// and never part of the request the panel shows as what the user said.
+    func start(request text: String, note: String? = nil) {
         // Silently, because `.requestStarted` clears the transcript a moment later —
         // a `.cancelled` the user never sees drawn is noise in the event log.
         stopTurn(silently: true)
@@ -113,7 +115,7 @@ final class ClaudeAgentRuntime {
 
         let mine = generation
         turn = Task { [weak self] in
-            await self?.drive(request: Self.requestPrompt(text), generation: mine)
+            await self?.drive(request: Self.requestPrompt(text, note: note), generation: mine)
         }
     }
 
@@ -397,9 +399,18 @@ final class ClaudeAgentRuntime {
     /// argument — a transcript starting with a dash would be read as a flag. The
     /// envelope guarantees a letter, and once `--resume` is in play it also marks
     /// where this request's words start in a conversation that already has several.
-    static func requestPrompt(_ text: String) -> String {
-        "User request: \(text.trimmingCharacters(in: .whitespacesAndNewlines))"
+    static func requestPrompt(_ text: String, note: String? = nil) -> String {
+        let request = "User request: \(text.trimmingCharacters(in: .whitespacesAndNewlines))"
+        guard let note, !note.isEmpty else { return request }
+        return request + "\n\n" + note
     }
+
+    /// Tells the run a circled region exists and how to see it. The image itself only
+    /// ever travels as MCP image content through `view_selection`, never as a path.
+    static let circledRegionNote = """
+        The user circled part of their screen while asking. Call the view_selection \
+        tool to see it before acting; "this" and "here" refer to what is in it.
+        """
 
     /// `ClaudeCLIFormatter.childEnvironment()` with thinking put **back on**.
     ///

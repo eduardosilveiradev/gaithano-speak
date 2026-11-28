@@ -220,7 +220,7 @@ public enum ActionRiskPolicy {
 
     private static func classifyControl(_ call: AgentToolCall) -> ApprovalCategory? {
         switch call.tool {
-        case "escalate_model", "request_approval":
+        case "escalate_model", "request_approval", "view_selection":
             // Neither touches the user's machine. `request_approval` is how the model
             // volunteers a confirmation it thinks it needs; gating the act of asking
             // would be a loop.

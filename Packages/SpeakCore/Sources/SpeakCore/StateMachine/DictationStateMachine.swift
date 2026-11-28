@@ -139,6 +139,10 @@ public enum DictationEvent: Equatable, Sendable {
     /// one of the three, but the reducer refuses the demotion anyway so an ordering
     /// change upstream can't quietly turn a handoff into an agent run.
     case handoffModifierEngaged
+    /// The user drew a lasso while recording. That is what turns dictation into a
+    /// question: the words are about what was circled, so they are answered in the
+    /// panel rather than typed. Sticky, like the modifier upgrades.
+    case regionSelected
     /// A provider finished streaming an answer. The answer text itself never passes
     /// through the reducer — it streams onto the coordinator, like `livePartial`.
     case answerReady
@@ -285,7 +289,7 @@ public struct DictationStateMachine: Sendable {
 
         // The Talk upgrade is likewise state-agnostic: it only matters that an
         // utterance is in flight, not which phase it's in.
-        if case .talkModifierEngaged = event {
+        if event == .talkModifierEngaged || event == .regionSelected {
             // Never demote an already-upgraded utterance: Control and Shift arrive as
             // separate events, so a Control that lands after Shift must not undo it.
             if state.isRecording, mode != .handoff { mode = .talk }

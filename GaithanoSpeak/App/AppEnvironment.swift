@@ -129,7 +129,9 @@ final class AppEnvironment {
                                 mode: self.coordinator.mode,
                                 answerText: self.coordinator.answerText,
                                 showsAnswerPanel: self.coordinator.showsAnswerPanel,
-                                history: self.coordinator.talkHistory)
+                                history: self.coordinator.talkHistory,
+                                lassoPoints: self.coordinator.lassoPoints,
+                                lassoPhase: self.coordinator.lassoPhase)
         }
         secureWatcher.onChange = { [weak self] active in
             self?.coordinator.setSecureInput(active)
@@ -177,7 +179,7 @@ final class AppEnvironment {
         // Keep the overlay's waveform live by polling the coordinator's level.
         Task { @MainActor in
             while true {
-                if coordinator.state.showsOverlay {
+                if coordinator.state.showsOverlay || coordinator.lassoPhase != .none {
                     // 60 fps while the overlay is visible: smooth cursor-follow,
                     // waveform, and arming bar. State transitions still drive show/
                     // hide via onStateChange, so idle can poll lazily.
@@ -189,7 +191,9 @@ final class AppEnvironment {
                                    mode: coordinator.mode,
                                    answerText: coordinator.answerText,
                                    showsAnswerPanel: coordinator.showsAnswerPanel,
-                                   history: coordinator.talkHistory)
+                                   history: coordinator.talkHistory,
+                                   lassoPoints: coordinator.lassoPoints,
+                                   lassoPhase: coordinator.lassoPhase)
                     try? await Task.sleep(nanoseconds: 16_666_666) // ~60 fps
                 } else {
                     // The agent panel outlives the Flow Bar: it stays up through a

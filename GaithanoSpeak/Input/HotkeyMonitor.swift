@@ -14,6 +14,10 @@ enum HotkeyEvent: Sendable {
     case copyAnswer
     /// ⌘⏎ while an answer is on screen: insert it at the cursor.
     case insertAnswer
+    /// A lasso stroke, in global CoreGraphics coordinates (top-left origin).
+    case lassoBegan(CGPoint)
+    case lassoMoved(CGPoint)
+    case lassoEnded(CGPoint)
 }
 
 /// The keyboard half of the Agent Mode approval gate.
@@ -63,6 +67,9 @@ final class HotkeyMonitor: @unchecked Sendable {
     private var active = false   // recording or processing — controls Esc consumption
     private var panelPresented = false  // an answer is on screen — enables ⌘C / ⌘⏎ / Esc
     private var approvalPending = false // the agent is stopped at the gate — enables Y / N / A
+    private var lassoArmed = false      // a recording is live — enables drawing with the mouse
+    private var lassoHandsFree = false  // that recording is hands-free: ⌥ must be held to draw
+    private var drawing = false         // a stroke is in progress
 
     /// Called on the main actor for each hotkey event.
     var onEvent: (@Sendable (HotkeyEvent) -> Void)?
@@ -107,6 +114,14 @@ final class HotkeyMonitor: @unchecked Sendable {
         lock.lock(); self.approvalPending = pending; lock.unlock()
     }
 
+    /// Whether the mouse may draw a lasso. This is a licence to swallow clicks, so it is
+    /// granted only while a recording is live, and a press is only taken while the chord
+    /// is physically held — or, hands-free, while Option is. Outside that the mouse
+    /// belongs to the user; a stroke already in progress is allowed to finish.
+    func setLassoArmed(_ armed: Bool, handsFree: Bool) {
+        lock.lock(); lassoArmed = armed; lassoHandsFree = handsFree; lock.unlock()
+    }
+
     func start() {
         guard thread == nil else { return }
         let thread = Thread { [weak self] in self?.runLoop() }
@@ -119,7 +134,10 @@ final class HotkeyMonitor: @unchecked Sendable {
     private func runLoop() {
         let mask: CGEventMask =
             (1 << CGEventType.flagsChanged.rawValue) |
-            (1 << CGEventType.keyDown.rawValue)
+            (1 << CGEventType.keyDown.rawValue) |
+            (1 << CGEventType.leftMouseDown.rawValue) |
+            (1 << CGEventType.leftMouseDragged.rawValue) |
+            (1 << CGEventType.leftMouseUp.rawValue)
         let refcon = Unmanaged.passUnretained(self).toOpaque()
 
         // Retry until the tap can be created. tapCreate returns nil until
@@ -170,6 +188,10 @@ final class HotkeyMonitor: @unchecked Sendable {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let port = tapPort { CGEvent.tapEnable(tap: port, enable: true) }
             return false
+        }
+
+        if type == .leftMouseDown || type == .leftMouseDragged || type == .leftMouseUp {
+            return handleMouse(type: type, event: event)
         }
 
         let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
@@ -252,6 +274,37 @@ final class HotkeyMonitor: @unchecked Sendable {
         }
 
         return false
+    }
+
+    /// Mouse events, while a lasso may be drawn. Consumed for the whole stroke: a
+    /// Control-held click would otherwise reach the app as a right-click, and the drag
+    /// would select text under the circle the user is drawing.
+    private func handleMouse(type: CGEventType, event: CGEvent) -> Bool {
+        lock.lock()
+        let armed = lassoArmed
+        let handsFree = lassoHandsFree
+        let chordHeld = activeChord != nil
+        let inStroke = drawing
+        lock.unlock()
+
+        let point = event.location
+        switch type {
+        case .leftMouseDown:
+            let optionHeld = event.flags.contains(.maskAlternate)
+            guard armed, chordHeld || (handsFree && optionHeld) else { return false }
+            lock.lock(); drawing = true; lock.unlock()
+            emit(.lassoBegan(point))
+            return true
+        case .leftMouseDragged:
+            guard inStroke else { return false }
+            emit(.lassoMoved(point))
+            return true
+        default:
+            guard inStroke else { return false }
+            lock.lock(); drawing = false; lock.unlock()
+            emit(.lassoEnded(point))
+            return true
+        }
     }
 
     /// Read left/right Control and Option out of an event's flags.

@@ -46,11 +46,23 @@ public enum TalkPromptBuilder {
         of reading it.
         """
 
-    /// The full system prompt, including any context-dependent notes.
-    public static func systemPrompt(for context: TalkContext) -> String {
+    /// Replaces `visionNote` when the image is a region the user drew around.
+    static let regionNote = """
+        The attached image is a region of the screen the user circled while asking. \
+        "This", "that" and "here" refer to what is in it, so answer about it. If they \
+        ask you to fix or rewrite something in it, give the corrected version itself, \
+        ready to paste, with no commentary around it.
+        """
+
+    /// The full system prompt, including any context-dependent notes. `offerHandoff`
+    /// when the provider has been given `start_agent_mode`.
+    public static func systemPrompt(for context: TalkContext, offerHandoff: Bool = false) -> String {
         var parts = [instructions]
         if context.hasVision {
-            parts.append(visionNote)
+            parts.append(context.isCircledRegion ? regionNote : visionNote)
+        }
+        if offerHandoff {
+            parts.append(AgentHandoff.talkNote)
         }
         return parts.joined(separator: "\n\n")
     }

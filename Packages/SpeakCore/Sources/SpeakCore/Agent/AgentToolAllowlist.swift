@@ -143,6 +143,9 @@ public enum AgentToolAllowlist {
     static let controlTools: Set<String> = [
         "escalate_model",
         "request_approval",
+        // The region the user circled while asking, as image content. Read-only: it
+        // returns a picture the user chose to share and touches nothing.
+        "view_selection",
     ]
 
     public static func tools(for server: MCPServerID) -> Set<String> {

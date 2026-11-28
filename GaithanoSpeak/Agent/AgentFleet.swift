@@ -25,6 +25,9 @@ final class AgentFleet {
     @ObservationIgnored private var proxy: MCPApprovalProxy?
     @ObservationIgnored private var proxyTask: Task<MCPApprovalProxy, Never>?
     @ObservationIgnored private let scratch: AgentScratchStore
+    /// The region each run's request was about, if one was circled. Handed out only
+    /// through `view_selection`, as image content.
+    @ObservationIgnored private var regions: [String: Data] = [:]
 
     /// Read at the moment a run starts, so a settings change applies to the next one.
     @ObservationIgnored var settings: () -> AppSettings = { .default }
@@ -49,9 +52,10 @@ final class AgentFleet {
     /// Start a run for `task`, the user's own words. The row appears before anything can
     /// fail, so a run that dies during setup is visibly dying rather than silent.
     @discardableResult
-    func start(task: String) -> Bool {
+    func start(task: String, region: Data? = nil) -> Bool {
         let id = UUID().uuidString
         guard roster.start(id: id, request: task) else { return false }
+        regions[id] = region
 
         let runtime = ClaudeAgentRuntime()
         runtimes[id] = runtime
@@ -71,7 +75,7 @@ final class AgentFleet {
                 mcpConfigPath: MCPServerConfig.writeProxyConfig(runID: id),
                 allowedTools: [MCPServerConfig.allowedToolsArgument],
                 stallTimeout: settings.agentStallTimeoutSeconds)
-            runtime.start(request: task)
+            runtime.start(request: task, note: region == nil ? nil : ClaudeAgentRuntime.circledRegionNote)
         }
         return true
     }
@@ -158,6 +162,7 @@ final class AgentFleet {
     private func tearDown(_ id: String) {
         denyPendingApprovals(of: id)
         pumps.removeValue(forKey: id)?.cancel()
+        regions[id] = nil
         if let runtime = runtimes.removeValue(forKey: id) {
             runtime.cancel()
             runtime.reset()
@@ -189,14 +194,21 @@ final class AgentFleet {
                 gate: self,
                 observer: self,
                 controlHandler: { [weak self] runID, tool, arguments in
-                    guard let self, tool == AgentModelRouter.escalateTool else {
-                        return "Escalation unavailable — continue the request yourself."
+                    guard let self else { return .text("This session has ended.") }
+                    if tool == "view_selection" {
+                        return await MainActor.run {
+                            self.regions[runID].map { .jpeg($0) }
+                                ?? .text("The user didn't circle anything for this request.")
+                        }
+                    }
+                    guard tool == AgentModelRouter.escalateTool else {
+                        return .text("Escalation unavailable — continue the request yourself.")
                     }
                     let reason: String
                     if case let .string(text)? = arguments["reason"] { reason = text } else { reason = "" }
                     return await MainActor.run {
-                        self.runtimes[runID]?.escalationAcknowledgement(callID: tool, reason: reason)
-                            ?? "Escalation unavailable — continue the request yourself."
+                        .text(self.runtimes[runID]?.escalationAcknowledgement(callID: tool, reason: reason)
+                            ?? "Escalation unavailable — continue the request yourself.")
                     }
                 })
             let paths = MCPServerConfig.Paths(macosServer: settings.agentMacOSMCPPath,

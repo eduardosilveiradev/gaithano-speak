@@ -120,3 +120,38 @@ struct ScreenLeaseTests {
         #expect(lease.holder == nil)
     }
 }
+
+@Suite("Lasso region")
+struct LassoTests {
+    @Test("A stroke becomes its padded bounding box")
+    func paddedBox() {
+        let r = Lasso.region(for: [CGPoint(x: 100, y: 100), CGPoint(x: 160, y: 140), CGPoint(x: 120, y: 180)])
+        #expect(r == CGRect(x: 84, y: 84, width: 92, height: 112))
+    }
+
+    @Test("A slipped click is not a region")
+    func tinyStrokeIgnored() {
+        #expect(Lasso.region(for: [CGPoint(x: 10, y: 10), CGPoint(x: 14, y: 12)]) == nil)
+        #expect(Lasso.region(for: [CGPoint(x: 10, y: 10)]) == nil)
+        #expect(Lasso.region(for: []) == nil)
+    }
+}
+
+@Suite("Circle-to-ask prompts")
+struct RegionPromptTests {
+    @Test("A circled region gets its own note, and the handoff note only when offered")
+    func regionNote() {
+        let ctx = TalkContext(screenshotJPEG: Data([1]), isCircledRegion: true)
+        let prompt = TalkPromptBuilder.systemPrompt(for: ctx)
+        #expect(prompt.contains("circled"))
+        #expect(!prompt.contains(AgentHandoff.toolName))
+        #expect(TalkPromptBuilder.systemPrompt(for: ctx, offerHandoff: true).contains(AgentHandoff.toolName))
+    }
+
+    @Test("Reading the circled region needs no approval")
+    func viewSelectionIsAutomatic() {
+        #expect(AgentToolAllowlist.isAllowed("mcp__control__view_selection"))
+        let call = AgentToolCall(id: "v", server: .control, tool: "view_selection")
+        #expect(ActionRiskPolicy.classify(call) == nil)
+    }
+}

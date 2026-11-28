@@ -373,6 +373,30 @@ struct DictationStateMachineTests {
         #expect(m.state == .processing(.handingOff))
     }
 
+    // MARK: - Circle to ask
+
+    @Test("A lasso drawn while recording turns the utterance into a question")
+    func lassoMakesAQuestion() {
+        var m = DictationStateMachine()
+        m.handle(.optionDown)
+        m.handle(.minHoldElapsed)
+        m.handle(.regionSelected)
+        #expect(m.mode == .talk)
+        m.handle(.optionUp)
+        m.handle(.captureFinished(hasSpeech: true))
+        let effects = m.handle(.transcriptReady("what is this spike"))
+        #expect(effects == [.answer("what is this spike")])
+        #expect(m.hasAnswer)
+    }
+
+    @Test("A lasso outside a recording changes nothing")
+    func lassoWhileIdleIgnored() {
+        var m = DictationStateMachine()
+        #expect(m.handle(.regionSelected).isEmpty)
+        #expect(m.mode == .dictate)
+        #expect(m.state == .idle)
+    }
+
     // MARK: - Ignored / no-op transitions
 
     @Test("Stray events in idle are ignored")

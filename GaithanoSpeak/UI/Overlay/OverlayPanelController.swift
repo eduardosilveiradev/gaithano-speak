@@ -64,20 +64,29 @@ final class OverlayPanelController {
     /// panel with the Flow Bar anchored near the bottom), rather than following the cursor.
     func update(state: DictationState, level: Float, arming: Double = 0,
                 levels: [Float] = [], mode: UtteranceMode = .dictate, answerText: String = "",
-                showsAnswerPanel: Bool = false, history: [TalkTurn] = []) {
+                showsAnswerPanel: Bool = false, history: [TalkTurn] = [],
+                lassoPoints: [CGPoint] = [], lassoPhase: RecordingCoordinator.LassoPhase = .none) {
         let frame = activeScreenFrame()
         if panel.frame != frame { panel.setFrame(frame, display: true) }
 
+        // Lasso points arrive in global CoreGraphics space (top-left of the primary
+        // display); this view's origin is the top-left of the screen it covers.
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? frame.height
+        let local = lassoPoints.map { CGPoint(x: $0.x - frame.minX, y: frame.maxY - (primaryHeight - $0.y)) }
+
         hostingView.rootView = AnyView(
-            FlowBarView(state: state, level: level, arming: arming,
-                        levels: levels, mode: mode, answerText: answerText,
-                        showsAnswerPanel: showsAnswerPanel, history: history,
-                        showsAgentPanel: agentPresented)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .padding(.bottom, 96)
+            ZStack {
+                if lassoPhase != .none { LassoView(points: local, phase: lassoPhase) }
+                FlowBarView(state: state, level: level, arming: arming,
+                            levels: levels, mode: mode, answerText: answerText,
+                            showsAnswerPanel: showsAnswerPanel, history: history,
+                            showsAgentPanel: agentPresented)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, 96)
+            }
         )
 
-        if state.showsOverlay {
+        if state.showsOverlay || lassoPhase != .none {
             cancelHide()
             if state.isRecording || state.isProcessing || showsAnswerPanel {
                 // Recording (incl. hands-free lock), active processing (transcribing /

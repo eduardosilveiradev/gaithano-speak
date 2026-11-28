@@ -47,7 +47,13 @@ actor MCPApprovalProxy {
     /// Handles the app's own tools — model escalation and the model volunteering that
     /// it wants a confirmation. Supplied by the runtime; when it's nil those tools are
     /// simply absent from the catalogue, the same as any other unavailable server.
-    typealias ControlHandler = @Sendable (_ runID: String, _ tool: String, [String: JSONValue]) async -> String
+    typealias ControlHandler = @Sendable (_ runID: String, _ tool: String, [String: JSONValue]) async -> ControlReply
+
+    /// What one of the app's own tools returns: words, or the circled region.
+    enum ControlReply: Sendable {
+        case text(String)
+        case jpeg(Data)
+    }
 
     private let gate: AgentApprovalGate
     private let observer: AgentProxyObserver?
@@ -326,9 +332,18 @@ actor MCPApprovalProxy {
             guard let controlHandler else {
                 return Self.toolError("This session has no control channel.")
             }
-            let detail = await controlHandler(runID, entry.ref.tool, arguments)
-            observer?.proxyDidUpdate(runID: runID, call: call, status: .completed, detail: detail)
-            return Self.toolText(detail)
+            switch await controlHandler(runID, entry.ref.tool, arguments) {
+            case let .text(detail):
+                observer?.proxyDidUpdate(runID: runID, call: call, status: .completed, detail: detail)
+                return Self.toolText(detail)
+            case let .jpeg(data):
+                observer?.proxyDidUpdate(runID: runID, call: call, status: .completed, detail: "Looked at the circled region")
+                return .object(["content": .array([.object([
+                    "type": .string("image"),
+                    "data": .string(data.base64EncodedString()),
+                    "mimeType": .string("image/jpeg"),
+                ])])])
+            }
         }
 
         guard let server = downstream[entry.ref.server] else {
@@ -411,6 +426,11 @@ actor MCPApprovalProxy {
                 Move this run to a more capable model when the task is too difficult, \
                 too uncertain, or too long-running. A run can only move upward.
                 """
+        case "view_selection":
+            return """
+                See the region of the screen the user circled while making this request. \
+                Only available when they circled one.
+                """
         case "request_approval":
             return """
                 Ask the user to confirm something before you do it. Use it when you \
@@ -423,6 +443,8 @@ actor MCPApprovalProxy {
 
     private static func controlSchema(_ tool: String) -> JSONValue {
         switch tool {
+        case "view_selection":
+            return .object(["type": .string("object"), "properties": .object([:])])
         case "escalate_model":
             return .object([
                 "type": .string("object"),
