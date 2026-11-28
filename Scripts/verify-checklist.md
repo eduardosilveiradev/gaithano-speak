@@ -56,6 +56,25 @@ and its own keychain access, so a formatter that works in Terminal proves nothin
 - [ ] Turn the handoff off → ⌃⌥ goes back to the agent (or to plain answers with the agent off)
 - [ ] While a Claude-CLI *formatter* call is in flight, hold ⌃⌥ → the handoff still finds the real session, not our own subprocess
 
+## Cursor context in Electron / Chromium apps
+`prepareFrontmostApp()` sets `AXManualAccessibility` on whatever app is frontmost when
+recording starts, and `AXEnhancedUserInterface` on Chrome/Brave/Edge/Arc/Chromium only.
+Read the result with a debug build:
+`log stream --level debug --predicate 'subsystem == "com.gaithano.speak" AND category == "format"'`
+Each dictation logs `ax read <bundle id> first= ms= sincePrepareMs= value= len= range= caret=`.
+Put the caret mid-sentence in existing text, then dictate twice: once right after the app
+launches and once more later. The first read is the one that races the tree build.
+- [ ] Slack: `value`/`range`/`caret` true; dictation merges with the sentence it continues
+- [ ] VS Code (editor and a chat input): same
+- [ ] Discord: same
+- [ ] Notion: same
+- [ ] Claude Desktop (composer): same
+- [ ] Chrome, a `<textarea>`: same. Then drag, minimise and full-screen a Chrome window: animations still play, and a window manager (Rectangle etc.) can still move it
+- [ ] Safari (control): reads as before, and no `AXEnhancedUserInterface` is set
+- [ ] TextEdit (control): reads as before
+- [ ] An app that still exposes nothing → dictation inserts with a separator space, as before
+- [ ] No CPU spike in the target app after the first dictation (Activity Monitor), and focus stays where it was
+
 ## Persistence
 - [ ] History window lists dictations with raw/formatted toggle, copy, delete; stats update
 - [ ] Add a dictionary rule (e.g. "gaithano" → "Gaithano"); dictate it; replacement applied

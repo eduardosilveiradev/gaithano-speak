@@ -365,6 +365,7 @@ final class RecordingCoordinator {
         if settings.formattingEnabled && settings.preferredFormatter == .foundationModel {
             formatter.prewarm()
         }
+        AccessibilityContext.prepareFrontmostApp()
         // Same bargain for the voice, and a much longer one to hide: Qwen3-TTS takes
         // ~13s to load. Warming at the start of every recording — not just a Talk one —
         // is deliberate, because the mode isn't decided until the modifier is read, and

@@ -1,5 +1,6 @@
-import Foundation
+import AppKit
 import ApplicationServices
+import SpeakCore
 
 /// Best-effort reader of the focused text field's contents around the cursor, via
 /// the Accessibility API. Used to merge new dictation into existing text cleanly.
@@ -15,7 +16,78 @@ enum AccessibilityContext {
     /// How much text on each side of the cursor to hand the model.
     private static let window = 240
 
+    /// Pids already asked to build their AX tree, and when. Chromium keeps the tree
+    /// for the life of the process, so asking once per launch is enough.
+    /// ponytail: keyed by pid, so a recycled pid is skipped; key by launch date if that ever matters.
+    private static var prepared: [pid_t: ContinuousClock.Instant] = [:]
+
+    /// Ask the frontmost app to build its accessibility tree, so the reads at format
+    /// time find a value. Electron apps honour `AXManualAccessibility`; every other
+    /// app rejects it and the error is ignored. Chromium browsers also get
+    /// `AXEnhancedUserInterface`, and only the browsers `AccessibilityWakeup` lists,
+    /// because that attribute breaks window animations and window managers.
+    static func prepareFrontmostApp() {
+        guard PermissionsService.accessibilityGranted,
+              let app = NSWorkspace.shared.frontmostApplication,
+              prepared[app.processIdentifier] == nil else { return }
+        let started = ContinuousClock.now
+        prepared[app.processIdentifier] = started
+
+        let element = AXUIElementCreateApplication(app.processIdentifier)
+        // This runs on the main actor before the mic opens: a hung app must not
+        // stall recording for the 6s default messaging timeout.
+        AXUIElementSetMessagingTimeout(element, 0.25)
+        for attribute in AccessibilityWakeup.attributes(forBundleID: app.bundleIdentifier) {
+            _ = AXUIElementSetAttributeValue(element, attribute as CFString, kCFBooleanTrue)
+        }
+        let elapsed = started.duration(to: .now) / .milliseconds(1)
+        Log.format.debug("ax prepare \(app.bundleIdentifier ?? "?", privacy: .public) ms=\(elapsed, format: .fixed(precision: 1), privacy: .public)")
+    }
+
     static func focusedTextContext() -> Context {
+        let started = ContinuousClock.now
+        let context = readFocusedTextContext()
+        #if DEBUG
+        logReadability(elapsed: started.duration(to: .now) / .milliseconds(1))
+        #endif
+        return context
+    }
+
+    #if DEBUG
+    /// Pids whose first read has been logged.
+    private static var readOnce: Set<pid_t> = []
+
+    /// Which reads work in the frontmost app, and how long the real read took.
+    /// Booleans, lengths and milliseconds only, never the text: it's the user's writing.
+    /// The probes run after the clock stops, and only in debug builds.
+    private static func logReadability(elapsed: Double) {
+        guard PermissionsService.accessibilityGranted,
+              let app = NSWorkspace.shared.frontmostApplication else { return }
+        let pid = app.processIdentifier
+        let first = readOnce.insert(pid).inserted
+        let sincePrepare = prepared[pid].map { $0.duration(to: .now) / .milliseconds(1) } ?? -1
+
+        var valueLength = -1
+        var hasRange = false
+        var focused: CFTypeRef?
+        let hasFocus = AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(),
+                                                     kAXFocusedUIElementAttribute as CFString, &focused) == .success
+        if hasFocus, let focused {
+            let element = focused as! AXUIElement
+            var value: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success,
+               let text = value as? String {
+                valueLength = text.count
+            }
+            var range: CFTypeRef?
+            hasRange = AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &range) == .success
+        }
+        let hasCaret = caretScreenRect() != nil
+        Log.format.debug("ax read \(app.bundleIdentifier ?? "?", privacy: .public) first=\(first, privacy: .public) ms=\(elapsed, format: .fixed(precision: 1), privacy: .public) sincePrepareMs=\(sincePrepare, format: .fixed(precision: 0), privacy: .public) focus=\(hasFocus, privacy: .public) value=\(valueLength >= 0, privacy: .public) len=\(valueLength, privacy: .public) range=\(hasRange, privacy: .public) caret=\(hasCaret, privacy: .public)")
+    }
+    #endif
+
+    private static func readFocusedTextContext() -> Context {
         guard PermissionsService.accessibilityGranted else { return Context() }
 
         let system = AXUIElementCreateSystemWide()
