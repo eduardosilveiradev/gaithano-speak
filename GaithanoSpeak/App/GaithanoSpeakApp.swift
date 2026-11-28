@@ -15,6 +15,9 @@ import SpeakCore
 enum GaithanoSpeakMain {
     static func main() {
         MCPApprovalProxy.runRelayIfRequested()   // never returns when it is the relay
+        #if DEBUG
+        UIRenderHarness.runIfRequested()        // never returns when asked to render
+        #endif
         GaithanoSpeakApp.main()
     }
 }

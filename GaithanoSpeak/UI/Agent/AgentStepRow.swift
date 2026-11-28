@@ -3,176 +3,6 @@ import AppKit
 import ImageIO
 import SpeakCore
 
-/// One line of the agent's work: which MCP server it went to, what it asked for,
-/// what came back, and how it ended.
-///
-/// Everything it draws comes off the `AgentStep` it is handed. The row keeps no
-/// state of its own except the decoded thumbnail, because the transcript is the
-/// single definition of what the user is looking at and a second copy here would
-/// eventually disagree with it.
-struct AgentStepRow: View {
-    var step: AgentStep
-    /// What the user chose about this step, if it went through the approval gate.
-    /// Resolved by the panel, not looked up here — `decisions` is keyed by approval
-    /// id and only the panel knows how that maps onto a step.
-    var decision: ApprovalDecision?
-
-    private var status: AgentStepStatus { step.status }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            // A tinted rail as well as a glyph: at a glance down a list of fifteen
-            // steps the colour is what separates "this went wrong" from "this went
-            // fine", well before anyone reads a symbol that small.
-            Capsule()
-                .fill(AgentStatusStyle.tint(status))
-                .frame(width: 2)
-                .opacity(status == .planned ? 0.35 : 0.8)
-
-            VStack(alignment: .leading, spacing: 5) {
-                headline
-                if let call = step.call { arguments(for: call) }
-                if let note = step.note, !note.isEmpty { noteBlock(note) }
-                if let result = step.result, !result.isEmpty { resultBlock(result) }
-                if let shot = step.screenshot { AgentScreenshotThumbnail(screenshot: shot) }
-                if status == .interrupted { interruptedBlock }
-                if let decision { decisionChip(decision) }
-            }
-        }
-        .padding(.vertical, 6)
-        .padding(.horizontal, 8)
-        .background(rowBackground)
-    }
-
-    /// Only `.interrupted` gets a filled background. The spec asks for statuses to be
-    /// distinguishable; this is the one whose meaning ("we do not know if this
-    /// happened") is not a shade of any other, so it gets the loudest treatment
-    /// available short of a dialog.
-    @ViewBuilder private var rowBackground: some View {
-        if status == .interrupted {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(AgentStatusStyle.tint(.interrupted).opacity(0.12))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(AgentStatusStyle.tint(.interrupted).opacity(0.45), lineWidth: 1)
-                )
-        }
-    }
-
-    private var headline: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            glyph
-            if let call = step.call {
-                // Server first, always. "Which MCP server performed each action" is an
-                // audit requirement, not a detail — the same `click` means different
-                // things on the desktop and inside the browser.
-                Text(call.server.displayName)
-                    .foregroundStyle(.white.opacity(0.55))
-                Text(call.tool)
-                    .foregroundStyle(.white.opacity(0.95))
-                if let target = call.target, !target.isEmpty {
-                    Text("→ \(target)")
-                        .foregroundStyle(.white.opacity(0.75))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            } else {
-                Text(AgentStatusStyle.label(status))
-                    .foregroundStyle(AgentStatusStyle.tint(status))
-            }
-            Spacer(minLength: 6)
-            Text(AgentStepFormat.time(step.startedAt))
-                .font(.system(size: 9, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.3))
-        }
-        .font(.system(size: 11, weight: .medium, design: .monospaced))
-    }
-
-    /// A spinner rather than a symbol for `.running`: motion is the only thing that
-    /// says "still happening" without the user having to re-read the panel to notice
-    /// it changed.
-    @ViewBuilder private var glyph: some View {
-        if status == .running {
-            ProgressView()
-                .controlSize(.mini)
-                .tint(.white)
-                .frame(width: 11, height: 11)
-        } else {
-            Image(systemName: AgentStatusStyle.symbol(status))
-                .font(.system(size: 10))
-                .foregroundStyle(AgentStatusStyle.tint(status))
-                .frame(width: 11)
-        }
-    }
-
-    @ViewBuilder private func arguments(for call: AgentToolCall) -> some View {
-        let pairs = AgentStepFormat.arguments(call.arguments)
-        if !pairs.isEmpty {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(pairs, id: \.key) { pair in
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Text(pair.key)
-                            .foregroundStyle(.white.opacity(0.35))
-                        Text(pair.value)
-                            .foregroundStyle(.white.opacity(0.6))
-                            .lineLimit(2)
-                            .truncationMode(.middle)
-                    }
-                }
-            }
-            .font(.system(size: 10, design: .monospaced))
-            .padding(.leading, 17)
-        }
-    }
-
-    /// A status line the model wrote. Labelled as exactly that: the spec forbids
-    /// showing hidden reasoning *or* dressing a summary up as one, so this must never
-    /// be captioned "thinking" or "reasoning" however much more interesting that reads.
-    private func noteBlock(_ note: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("model status")
-                .font(.system(size: 9, weight: .medium, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.28))
-            Text(note)
-                .font(.system(size: 11))
-                .foregroundStyle(.white.opacity(0.7))
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.leading, 17)
-    }
-
-    private func resultBlock(_ result: String) -> some View {
-        Text(AgentStepFormat.truncate(result, to: 320))
-            .font(.system(size: 10, design: .monospaced))
-            .foregroundStyle(.white.opacity(status == .failed ? 0.85 : 0.5))
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.leading, 17)
-    }
-
-    /// The sentence is the point of the status. "Interrupted" on its own reads as a
-    /// synonym for "failed" to anyone who hasn't read the spec, and the difference
-    /// matters: a failed action definitely didn't happen, this one might have.
-    private var interruptedBlock: some View {
-        Text(AgentStatusStyle.interruptedExplanation)
-            .font(.system(size: 10))
-            .foregroundStyle(AgentStatusStyle.tint(.interrupted).opacity(0.95))
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.leading, 17)
-    }
-
-    private func decisionChip(_ decision: ApprovalDecision) -> some View {
-        Text(AgentStepFormat.decisionCaption(decision))
-            .font(.system(size: 9, weight: .medium, design: .monospaced))
-            .foregroundStyle(.white.opacity(0.75))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(
-                Capsule().fill(.white.opacity(0.12))
-            )
-            .padding(.leading, 17)
-    }
-}
-
 // MARK: - Status vocabulary
 
 /// How each status looks and what it is called.
@@ -197,16 +27,16 @@ enum AgentStatusStyle {
 
     static func tint(_ status: AgentStepStatus) -> Color {
         switch status {
-        case .planned: return .white.opacity(0.35)
-        case .awaitingApproval: return .yellow
-        case .running: return .white
-        case .completed: return .green
+        case .planned: return GS.Palette.text3
+        case .awaitingApproval: return GS.Palette.attention
+        case .running: return GS.Palette.text1
+        case .completed: return GS.Palette.success
         // A refusal the user made deliberately is not an error, and colouring it like
         // one teaches people to skim past the red that does mean something.
         case .denied: return Color(red: 0.62, green: 0.70, blue: 0.92)
-        case .failed: return .red
-        case .cancelled: return .white.opacity(0.3)
-        case .interrupted: return .orange
+        case .failed: return GS.Palette.failure
+        case .cancelled: return GS.Palette.text3
+        case .interrupted: return GS.Palette.attention
         }
     }
 

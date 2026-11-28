@@ -267,3 +267,10 @@ extension AgentFleet: AgentProxyObserver {
         }
     }
 }
+
+#if DEBUG
+extension AgentFleet {
+    /// Seed the dock for `UIRenderHarness`. Debug builds only; no process is started.
+    func debugPose(_ roster: AgentRoster) { self.roster = roster }
+}
+#endif

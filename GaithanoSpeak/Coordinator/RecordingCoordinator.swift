@@ -26,6 +26,12 @@ final class RecordingCoordinator {
     /// Where the drawn lasso is in its life: being drawn, settled into a highlight while
     /// the question is answered, or fading once the answer (or a handoff) has it.
     private(set) var lassoPhase: LassoPhase = .none
+    /// The question the answer panel is answering, for its header.
+    private(set) var question = ""
+    /// When the handoff window opened, so the card can draw its countdown.
+    private(set) var handoffStartedAt: Date?
+    /// The request waiting out the handoff window.
+    var handoffTask: String? { machine.handoffTask }
     enum LassoPhase: Equatable { case none, drawing, settled, fading }
     /// Earlier turns in this Talk thread, shown beneath the current answer so a
     /// follow-up has visible context. Snapshotted when a question starts rather than
@@ -85,7 +91,7 @@ final class RecordingCoordinator {
     // Talk state. The thread survives across questions while the answer panel is
     // open, so follow-ups have history; `.endTalkThread` clears it.
     private var talkThread: [TalkTurn] = []
-    private var talkContext: TalkContext = .none
+    private(set) var talkContext: TalkContext = .none
     private var contextTask: Task<Void, Never>?
     private var answerTask: Task<Void, Never>?
 
@@ -285,6 +291,7 @@ final class RecordingCoordinator {
             currentRaw = raw
             format(raw, allowModel: false)
         case .scheduleHandoffDelay:
+            handoffStartedAt = Date()
             handoffDelayTask = delay(max(0, settings.agentHandoffDelay)) { [weak self] in
                 self?.send(.handoffDelayElapsed)
             }
@@ -315,6 +322,7 @@ final class RecordingCoordinator {
             // The `.answering` → `.answerPresented` transition resumes it instead, so
             // the window covers the whole ask and still can't outlive it.
             currentRaw = question
+            self.question = question
             answer(question)
         case let .runAgent(task):
             // An agent run is many steps long and possibly parked on an approval;
@@ -993,3 +1001,36 @@ final class RecordingCoordinator {
         }
     }
 }
+
+#if DEBUG
+// MARK: - Render harness
+
+extension RecordingCoordinator {
+    /// Pose the coordinator for `UIRenderHarness`, which draws every overlay state to a
+    /// PNG without a microphone, a model, or a keypress. Debug builds only.
+    func debugPose(state: DictationState,
+                   showsAnswerPanel: Bool = false,
+                   answer: String = "",
+                   question: String = "",
+                   history: [TalkTurn] = [],
+                   levels: [Float] = [],
+                   lassoPhase: LassoPhase = .none,
+                   handoff: String? = nil) {
+        self.state = state
+        self.showsAnswerPanel = showsAnswerPanel
+        self.answerText = answer
+        self.question = question
+        self.talkHistory = history
+        self.levelHistory = levels
+        self.lassoPhase = lassoPhase
+        if let handoff {
+            var m = DictationStateMachine()
+            m.handle(.optionDown); m.handle(.minHoldElapsed); m.handle(.optionUp)
+            m.handle(.captureFinished(hasSpeech: true)); m.handle(.transcriptReady(handoff))
+            m.handle(.agentRequested(handoff))
+            machine = m
+            handoffStartedAt = Date().addingTimeInterval(-0.6)
+        }
+    }
+}
+#endif
