@@ -138,7 +138,9 @@ final class OverlayPanelController {
     /// re-captured whenever the tree is rebuilt — it is expected to be a stable
     /// forward to the coordinator, not to carry per-call state.
     func updateAgent(transcript: AgentTranscript?,
-                     onDecision: @escaping (String, ApprovalDecision) -> Void) {
+                     onDecision: @escaping (String, ApprovalDecision) -> Void,
+                     onStop: @escaping () -> Void = {},
+                     onDismiss: @escaping () -> Void = {}) {
         guard let transcript, transcript.phase != .idle else {
             hideAgent()
             return
@@ -148,7 +150,8 @@ final class OverlayPanelController {
         if renderedTranscript != transcript || !agentPresented {
             renderedTranscript = transcript
             agentHostingView?.rootView = AnyView(
-                AgentPanelView(transcript: transcript, onDecision: onDecision)
+                AgentPanelView(transcript: transcript, onDecision: onDecision,
+                               onStop: onStop, onDismiss: onDismiss)
             )
             layoutAgentPanel(panel)
         } else if activeScreenFrame() != agentScreenFrame {

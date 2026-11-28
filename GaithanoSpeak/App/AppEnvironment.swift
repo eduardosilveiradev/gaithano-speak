@@ -117,7 +117,7 @@ final class AppEnvironment {
         }
         hotkeyMonitor.onApprovalEvent = { [weak self] event in
             MainActor.assumeIsolated {
-                self?.coordinator.resolveApproval(decision: event.decision)
+                self?.coordinator.agents.resolveNext(event.decision)
             }
         }
         coordinator.onStateChange = { [weak self] state in
@@ -147,9 +147,15 @@ final class AppEnvironment {
     /// (`AgentTranscript` is `Equatable`) and only rebuilds the SwiftUI tree on a real
     /// difference, so this is safe to call from the render loop.
     private func updateAgentPanel() {
-        overlay.updateAgent(transcript: coordinator.agentTranscript) { [weak self] id, decision in
-            self?.coordinator.resolveApproval(id: id, decision: decision)
-        }
+        // Until the corner dock lands, the panel shows one run: the one waiting on the
+        // user if any is, otherwise the newest.
+        let roster = coordinator.agents.roster
+        let focused = roster.nextApproval.flatMap { roster.run($0.runID) } ?? roster.runs.last
+        let agents = coordinator.agents
+        overlay.updateAgent(transcript: focused?.transcript,
+                            onDecision: { id, decision in agents.resolve(approvalID: id, decision: decision) },
+                            onStop: { if let id = focused?.id { agents.stop(id) } },
+                            onDismiss: { if let id = focused?.id { agents.dismiss(id) } })
     }
 
     /// Start system monitors once permissions are in place.
@@ -165,7 +171,7 @@ final class AppEnvironment {
         Task { @MainActor in
             while true {
                 try? await Task.sleep(for: .seconds(60))
-                await coordinator.expireAgentConversationIfIdle()
+                coordinator.agents.expireIdle()
             }
         }
         // Keep the overlay's waveform live by polling the coordinator's level.

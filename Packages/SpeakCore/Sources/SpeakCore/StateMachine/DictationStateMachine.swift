@@ -150,6 +150,12 @@ public enum DictationEvent: Equatable, Sendable {
     case handoffDelayElapsed
     /// ⌘↩ during the handoff window: type the words instead of running them.
     case typeInsteadRequested
+    /// The model asked for an agent but none can start (the cap is reached). The
+    /// words go to the clipboard with the reason, rather than vanishing.
+    case agentUnavailable(String)
+    /// An agent changed the frontmost app while this utterance was being spoken, so
+    /// typing now would land in the agent's window. The text goes to the clipboard.
+    case insertRerouted
 }
 
 /// Side effects for the coordinator to execute. The reducer never performs I/O.
@@ -437,6 +443,14 @@ public struct DictationStateMachine: Sendable {
             handoffTask = trimmed
             state = .processing(.handingOff)
             return dismissAnswer() + [.endTalkThread, .scheduleHandoffDelay]
+
+        case let .agentUnavailable(reason) where phase == .formatting || (phase == .answering && mode == .talk):
+            state = .notice(.copiedToClipboard(reason: reason))
+            return dismissAnswer() + [.endTalkThread, .rescueToClipboard, .scheduleNoticeDismiss]
+
+        case .insertRerouted where phase == .inserting:
+            state = .notice(.copiedToClipboard(reason: "An agent switched apps, so it's on your clipboard"))
+            return [.rescueToClipboard, .scheduleNoticeDismiss, .persist]
 
         case .handoffDelayElapsed where phase == .handingOff:
             let task = handoffTask

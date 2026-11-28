@@ -16,7 +16,8 @@ enum MCPServerConfig {
     /// The one server Claude Code connects to. `command` is this app's own binary in
     /// relay mode — see `MCPApprovalProxy.relayFlag` for why the server has to be a
     /// separate process and the decisions can't be.
-    static func proxyConfigJSON(appExecutable: URL = Bundle.main.executableURL ?? URL(fileURLWithPath: "/usr/bin/false"),
+    static func proxyConfigJSON(runID: String,
+                                appExecutable: URL = Bundle.main.executableURL ?? URL(fileURLWithPath: "/usr/bin/false"),
                                 socketPath: String = socketPath) -> String {
         let value = JSONValue.object([
             "mcpServers": .object([
@@ -26,6 +27,7 @@ enum MCPServerConfig {
                     "args": .array([
                         .string(MCPApprovalProxy.relayFlag),
                         .string(socketPath),
+                        .string(runID),
                     ]),
                 ]),
             ]),
@@ -43,12 +45,23 @@ enum MCPServerConfig {
     /// path, and a bundle that moved — a rebuild, a drag to /Applications — would leave
     /// a stale file pointing Claude Code at a binary that no longer exists, which
     /// presents as Agent Mode having no tools and no reason why.
-    static func writeProxyConfig() -> String {
-        let url = supportDirectory.appendingPathComponent("agent-mcp.json")
+    ///
+    /// One file per run, because the run id is baked into the relay's arguments: one
+    /// shared file would be rewritten under a run that was still reading it.
+    static func writeProxyConfig(runID: String) -> String {
+        let url = proxyConfigURL(runID: runID)
         try? FileManager.default.createDirectory(at: supportDirectory,
                                                  withIntermediateDirectories: true)
-        try? proxyConfigJSON().data(using: .utf8)?.write(to: url, options: .atomic)
+        try? proxyConfigJSON(runID: runID).data(using: .utf8)?.write(to: url, options: .atomic)
         return url.path
+    }
+
+    static func removeProxyConfig(runID: String) {
+        try? FileManager.default.removeItem(at: proxyConfigURL(runID: runID))
+    }
+
+    private static func proxyConfigURL(runID: String) -> URL {
+        supportDirectory.appendingPathComponent("agent-mcp-\(runID).json")
     }
 
     static let allowedToolsArgument = "mcp__\(MCPApprovalProxy.serverName)"

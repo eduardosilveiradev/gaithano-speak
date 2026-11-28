@@ -25,14 +25,14 @@ import SpeakCore
 /// also what lets `endRun()` land while a prompt is on screen, so Escape cancelling a run
 /// isn't queued behind the decision it's cancelling.
 protocol AgentApprovalGate: Sendable {
-    func decide(_ request: AgentApprovalRequest) async -> ApprovalDecision
+    func decide(_ request: AgentApprovalRequest, runID: String) async -> ApprovalDecision
 }
 
 /// What the panel needs to draw a step. The proxy reports every call it sees, including
 /// the ones it refuses — a denied action the user never sees is indistinguishable to
 /// them from a feature that silently doesn't work.
 protocol AgentProxyObserver: Sendable {
-    func proxyDidUpdate(call: AgentToolCall, status: AgentStepStatus, detail: String?)
+    func proxyDidUpdate(runID: String, call: AgentToolCall, status: AgentStepStatus, detail: String?)
 }
 
 
@@ -47,7 +47,7 @@ actor MCPApprovalProxy {
     /// Handles the app's own tools — model escalation and the model volunteering that
     /// it wants a confirmation. Supplied by the runtime; when it's nil those tools are
     /// simply absent from the catalogue, the same as any other unavailable server.
-    typealias ControlHandler = @Sendable (String, [String: JSONValue]) async -> String
+    typealias ControlHandler = @Sendable (_ runID: String, _ tool: String, [String: JSONValue]) async -> String
 
     private let gate: AgentApprovalGate
     private let observer: AgentProxyObserver?
@@ -56,13 +56,16 @@ actor MCPApprovalProxy {
     /// Populated from each downstream `tools/list`, intersected with the allowlist.
     private var catalogue: [String: CatalogueEntry] = [:]
 
-    /// "Allow all for this run", and the reason it's keyed by run rather than stored as
-    /// a flag: the spec says the grant dies with the request, and a bare Bool survives
-    /// exactly one forgotten `endRun` before a follow-up inherits blanket approval for
-    /// purchases and door locks. Keying it means a stale grant can't match the next run
-    /// even if nobody clears it.
-    private var allowAllRunID: String?
-    private var activeRunID: String?
+    /// Runs that may call tools. A connection whose run is not in here — never begun,
+    /// or already ended — gets every call refused, so a relay that outlives its run
+    /// cannot keep acting.
+    private var liveRuns: Set<String> = []
+    /// "Allow all for this run", keyed by run: the spec says the grant dies with the
+    /// request, and several runs at once must not share one.
+    private var allowAllRuns: Set<String> = []
+    /// Who may drive the shared desktop and browser — see `ScreenLease`.
+    private var lease = ScreenLease()
+    private var leaseWaiters: [String: [CheckedContinuation<Bool, Never>]] = [:]
 
     init(gate: AgentApprovalGate,
          observer: AgentProxyObserver? = nil,
@@ -120,24 +123,38 @@ actor MCPApprovalProxy {
         for server in downstream.values { server.terminate() }
         downstream.removeAll()
         catalogue.removeAll()
-        allowAllRunID = nil
-        activeRunID = nil
+        for run in liveRuns { endRun(id: run) }
     }
 
-    /// Called when a user request starts. Anything the previous run was granted stops
-    /// applying here, whether or not `endRun` was ever delivered.
+    /// Called when a run starts. Its id is fresh, so nothing granted to anything else
+    /// can apply to it.
     func beginRun(id: String) {
-        activeRunID = id
-        allowAllRunID = nil
+        liveRuns.insert(id)
+        allowAllRuns.remove(id)
     }
 
-    func endRun() {
-        activeRunID = nil
-        allowAllRunID = nil
+    /// Every ending goes through here, and releases only what `id` held: its grant, its
+    /// place on the screen, and any of its calls still waiting for the screen. The
+    /// lease is released here rather than on disconnect because escalation reconnects
+    /// with `--resume` mid-run, and dropping the screen in that gap would let another
+    /// run take it over a half-finished task.
+    func endRun(id: String) {
+        liveRuns.remove(id)
+        allowAllRuns.remove(id)
+        if let next = lease.release(id) { resumeWaiters(of: next, granted: true) }
+        resumeWaiters(of: id, granted: false)
     }
 
-    var isAllowAllInForce: Bool {
-        allowAllRunID != nil && allowAllRunID == activeRunID
+    private func resumeWaiters(of run: String, granted: Bool) {
+        for waiter in leaseWaiters.removeValue(forKey: run) ?? [] { waiter.resume(returning: granted) }
+    }
+
+    /// Wait for the screen. False when the run ended while waiting.
+    private func acquireScreen(for run: String) async -> Bool {
+        if lease.acquire(run) { return true }
+        return await withCheckedContinuation { continuation in
+            leaseWaiters[run, default: []].append(continuation)
+        }
     }
 
     private func ingest(tools: [MCPDownstreamServer.ToolDescription], from server: MCPServerID) {
@@ -159,10 +176,20 @@ actor MCPApprovalProxy {
 
     // MARK: Serving
 
-    /// Read JSON-RPC messages until the peer hangs up. One connection at a time is all
-    /// this ever needs: there is one Claude Code session per conversation.
+    /// The first line a relay sends, naming its run. Not JSON-RPC: it never reaches
+    /// Claude Code, it only tells the proxy whose calls follow.
+    static let helloKey = "gaithano_run"
+
+    /// Read JSON-RPC messages until the peer hangs up. One connection per run, served
+    /// concurrently; the run comes from the relay's hello line.
     func serve(_ transport: LineTransport) async {
+        var runID = ""
         while let data = try? await transport.readMessage() {
+            if runID.isEmpty, let hello = try? JSONDecoder().decode([String: String].self, from: data),
+               let id = hello[Self.helloKey] {
+                runID = id
+                continue
+            }
             guard let message = try? JSONDecoder().decode(JSONRPCMessage.self, from: data) else {
                 Log.agent.error("proxy received a message it couldn't parse")
                 continue
@@ -170,14 +197,14 @@ actor MCPApprovalProxy {
             // Notifications carry no id and expect no reply; `notifications/initialized`
             // is the only one that matters and it needs no action.
             guard let id = message.id else { continue }
-            let response = await respond(to: message, id: id)
+            let response = await respond(to: message, id: id, runID: runID)
             if let encoded = try? JSONEncoder().encode(response) {
                 try? await transport.send(encoded)
             }
         }
     }
 
-    private func respond(to message: JSONRPCMessage, id: JSONValue) async -> JSONRPCResponse {
+    private func respond(to message: JSONRPCMessage, id: JSONValue, runID: String) async -> JSONRPCResponse {
         switch message.method {
         case "initialize":
             return .result(id: id, .object([
@@ -196,7 +223,7 @@ actor MCPApprovalProxy {
             return .result(id: id, .object(["tools": .array(listing())]))
 
         case "tools/call":
-            return .result(id: id, await call(message.params))
+            return .result(id: id, await call(message.params, runID: runID))
 
         default:
             // Resources, prompts, sampling, completion: none of them are part of this
@@ -221,10 +248,11 @@ actor MCPApprovalProxy {
 
     // MARK: The gate
 
-    private func call(_ params: JSONValue?) async -> JSONValue {
+    private func call(_ params: JSONValue?, runID: String) async -> JSONValue {
         guard let name = params?["name"]?.stringValue else {
             return Self.toolError("A tool call arrived with no tool name.")
         }
+        guard liveRuns.contains(runID) else { return Self.stoppedError }
         let rawArguments = params?["arguments"]?.objectValue ?? [:]
 
         // Second filter. The model may name a tool it was never shown; refusing here is
@@ -240,33 +268,40 @@ actor MCPApprovalProxy {
 
         let call = agentCall(name: name, entry: entry, arguments: rawArguments)
 
+        // The screen before the question: asking the user to approve a click that then
+        // waits behind another agent would show them a prompt for something that is
+        // not about to happen.
+        if ScreenLease.isRequired(for: entry.ref.server), lease.holder != runID {
+            observer?.proxyDidUpdate(runID: runID, call: call, status: .planned, detail: "Waiting for the screen")
+            guard await acquireScreen(for: runID), liveRuns.contains(runID) else { return Self.stoppedError }
+        }
+
         switch ActionRiskPolicy.classify(call) {
         case nil:
-            observer?.proxyDidUpdate(call: call, status: .running, detail: nil)
+            observer?.proxyDidUpdate(runID: runID, call: call, status: .running, detail: nil)
         case let .some(category):
-            if isAllowAllInForce {
+            if allowAllRuns.contains(runID) {
                 // Granted, and still shown. "Allow all" removes the question, not the
                 // record of what was done with it.
-                observer?.proxyDidUpdate(call: call, status: .running, detail: "allowed for this run")
+                observer?.proxyDidUpdate(runID: runID, call: call, status: .running, detail: "allowed for this run")
                 break
             }
             let request = AgentApprovalRequest(id: "approval-\(call.id)",
                                                call: call,
                                                category: category,
                                                reason: ActionRiskPolicy.reason(for: call, category: category))
-            observer?.proxyDidUpdate(call: call, status: .awaitingApproval, detail: request.reason)
-            switch await gate.decide(request) {
+            observer?.proxyDidUpdate(runID: runID, call: call, status: .awaitingApproval, detail: request.reason)
+            let decision = await gate.decide(request, runID: runID)
+            // The user may have stopped the run while the prompt was up.
+            guard liveRuns.contains(runID) else { return Self.stoppedError }
+            switch decision {
             case .allow:
-                observer?.proxyDidUpdate(call: call, status: .running, detail: nil)
+                observer?.proxyDidUpdate(runID: runID, call: call, status: .running, detail: nil)
             case .allowAll:
-                // No active run means nothing for the grant to be scoped *to*, and a
-                // grant with no end is the one thing this must never create. Leaving it
-                // nil costs the user one extra confirmation in a state that shouldn't
-                // arise; the alternative costs them a blanket approval that never expires.
-                allowAllRunID = activeRunID
-                observer?.proxyDidUpdate(call: call, status: .running, detail: "allowed for this run")
+                allowAllRuns.insert(runID)
+                observer?.proxyDidUpdate(runID: runID, call: call, status: .running, detail: "allowed for this run")
             case .deny:
-                observer?.proxyDidUpdate(call: call, status: .denied, detail: request.reason)
+                observer?.proxyDidUpdate(runID: runID, call: call, status: .denied, detail: request.reason)
                 // An error result rather than a protocol error: the model is meant to
                 // read this, reconsider, and either try something else or explain
                 // itself to the user.
@@ -278,23 +313,26 @@ actor MCPApprovalProxy {
             }
         }
 
-        return await forward(call: call, entry: entry, arguments: rawArguments)
+        return await forward(call: call, entry: entry, arguments: rawArguments, runID: runID)
     }
+
+    static let stoppedError = toolError("This request was stopped. Do not continue it.")
 
     private func forward(call: AgentToolCall,
                          entry: CatalogueEntry,
-                         arguments: [String: JSONValue]) async -> JSONValue {
+                         arguments: [String: JSONValue],
+                         runID: String) async -> JSONValue {
         if entry.ref.server == .control {
             guard let controlHandler else {
                 return Self.toolError("This session has no control channel.")
             }
-            let detail = await controlHandler(entry.ref.tool, arguments)
-            observer?.proxyDidUpdate(call: call, status: .completed, detail: detail)
+            let detail = await controlHandler(runID, entry.ref.tool, arguments)
+            observer?.proxyDidUpdate(runID: runID, call: call, status: .completed, detail: detail)
             return Self.toolText(detail)
         }
 
         guard let server = downstream[entry.ref.server] else {
-            observer?.proxyDidUpdate(call: call, status: .failed, detail: "server unavailable")
+            observer?.proxyDidUpdate(runID: runID, call: call, status: .failed, detail: "server unavailable")
             return Self.toolError("""
                 \(entry.ref.server.displayName) control isn't available in this session. \
                 Tell the user which capability is missing; the other capabilities still work.
@@ -303,12 +341,12 @@ actor MCPApprovalProxy {
 
         do {
             let result = try await server.callTool(name: entry.ref.tool, arguments: arguments)
-            observer?.proxyDidUpdate(call: call, status: .completed, detail: nil)
+            observer?.proxyDidUpdate(runID: runID, call: call, status: .completed, detail: nil)
             return result
         } catch {
             // Deliberately not `.failed`: a call that threw mid-flight may have half
             // happened, and the spec forbids replaying one of those blindly.
-            observer?.proxyDidUpdate(call: call, status: .interrupted, detail: error.localizedDescription)
+            observer?.proxyDidUpdate(runID: runID, call: call, status: .interrupted, detail: error.localizedDescription)
             return Self.toolError("""
                 \(entry.ref.server.displayName) did not complete the action \
                 (\(error.localizedDescription)). Its outcome is unknown — check the \
@@ -428,16 +466,23 @@ extension MCPApprovalProxy {
     static func runRelayIfRequested(_ arguments: [String] = CommandLine.arguments) {
         guard let index = arguments.firstIndex(of: relayFlag),
               index + 1 < arguments.count else { return }
-        runRelay(socketPath: arguments[index + 1])
+        let runID = index + 2 < arguments.count ? arguments[index + 2] : ""
+        runRelay(socketPath: arguments[index + 1], runID: runID)
         exit(0)
     }
 
-    private static func runRelay(socketPath: String) {
+    private static func runRelay(socketPath: String, runID: String) {
         guard let socket = try? UnixSocket.connect(path: socketPath) else {
             // Claude Code surfaces an MCP server's stderr, so this sentence is the whole
             // diagnosis the user gets.
             FileHandle.standardError.write(Data("Gaithano Speak is not running.\n".utf8))
             exit(1)
+        }
+        // Name the run before anything else, so every call that follows is attributed
+        // to it. An empty id is still sent: the proxy refuses calls from unknown runs.
+        if let hello = try? JSONEncoder().encode([helloKey: runID]) {
+            let line = hello + Data([0x0A])
+            _ = line.withUnsafeBytes { write(socket, $0.baseAddress, $0.count) }
         }
         // One direction on a thread, the other on this one, so a half-closed pipe ends
         // the process instead of hanging it.
@@ -479,7 +524,9 @@ extension MCPApprovalProxy {
 
         while !Task.isCancelled {
             guard let connection = try? await UnixSocket.acceptAsync(listener) else { break }
-            await serve(LineTransport(readFD: connection, writeFD: connection))
+            // Each run's session on its own task: serving them in turn would leave a
+            // second agent unable to connect until the first one's process exited.
+            Task { await self.serve(LineTransport(readFD: connection, writeFD: connection)) }
         }
     }
 }

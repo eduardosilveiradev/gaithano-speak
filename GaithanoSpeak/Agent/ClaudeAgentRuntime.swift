@@ -86,11 +86,6 @@ final class ClaudeAgentRuntime {
         let stream = AsyncStream<AgentEvent>.makeStream(bufferingPolicy: .unbounded)
         events = stream.stream
         sink = stream.continuation
-        // The spec's "app termination deletes expired temporary data on the next
-        // launch if an earlier shutdown could not clean it up" — a crash mid-run is
-        // exactly the case where the 15-minute deletion promise otherwise quietly
-        // becomes forever.
-        Self.purgeStaleScratch()
         scratch = Self.makeScratchDirectory()
     }
 
@@ -472,7 +467,12 @@ final class ClaudeAgentRuntime {
         return directory
     }
 
-    private static func purgeStaleScratch() {
+    /// The spec's "app termination deletes expired temporary data on the next launch if
+    /// an earlier shutdown could not clean it up" — a crash mid-run is exactly the case
+    /// where the 15-minute deletion promise otherwise quietly becomes forever. Called
+    /// once per launch by `AgentFleet`, never per runtime: several runtimes are alive at
+    /// once, and each one's purge would delete a sibling's working directory.
+    static func purgeStaleScratch() {
         let fm = FileManager.default
         let contents = (try? fm.contentsOfDirectory(at: scratchRoot,
                                                     includingPropertiesForKeys: [.contentModificationDateKey],

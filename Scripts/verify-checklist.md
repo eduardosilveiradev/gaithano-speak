@@ -68,3 +68,20 @@ and its own keychain access, so a formatter that works in Terminal proves nothin
 - [ ] Dictate ordinary sentences with grammar the model fixes (there/their, its/it's) → nothing is ever learned
 - [ ] "Forget everything learned" removes ✦ entries and leaves hand-typed ones untouched
 - [ ] Turn the toggle off → no new suggestions accumulate; existing entries keep working
+
+## Agent handoff and parallel agents
+None of this has run against a live Claude Code session yet. Needs an Anthropic API
+key (formatter set to Claude) and the `claude` CLI installed.
+- [ ] Into an empty field, say "open Safari and find tide times for Saturday" → the handoff card appears; after 1.5 s an agent run starts and dictation is usable immediately
+- [ ] During the 1.5 s window, esc → nothing runs; ⌘↩ → the words are typed instead
+- [ ] Into a field that already has text, the same sentence is typed, never handed off
+- [ ] Dictating "turn off the lights when you leave tonight, thanks" into an empty Notes doc is typed, not handed off
+- [ ] Start two agents that both use the browser → the second shows "Waiting for the screen" until the first ends, then proceeds
+- [ ] Start a desktop agent and a SmartThings agent → both progress at once
+- [ ] Start a fourth agent while three run → the words go to the clipboard with "Three agents are already running"
+- [ ] Two runs each raise an approval → answering one leaves the other pending and on screen
+- [ ] Stop a run parked at an approval → its prompt disappears, nothing it was waiting to do runs, and the other runs carry on
+- [ ] While an agent works in another app, dictate into your own doc; if the agent switched apps mid-sentence, the text lands on the clipboard with a notice instead of in the agent's window
+- [ ] Esc while an agent runs and nothing is being dictated → the agent keeps running (esc no longer stops agents)
+- [ ] Y / N / A typed in another app while an approval is pending → typed normally, not swallowed
+- [ ] Escalation mid-run (`--resume`) keeps the run's screen lease and its approvals

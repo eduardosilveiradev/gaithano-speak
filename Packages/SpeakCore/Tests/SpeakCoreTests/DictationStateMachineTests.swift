@@ -344,6 +344,26 @@ struct DictationStateMachineTests {
         #expect(m.state == .recording(.hold, minHoldPassed: false))
     }
 
+    @Test("With no room for another agent, the words go to the clipboard with the reason")
+    func agentUnavailable() {
+        var m = DictationStateMachine()
+        runToTranscript(&m, text: task)
+        let effects = m.handle(.agentUnavailable("Three agents are already running"))
+        #expect(effects == [.endTalkThread, .rescueToClipboard, .scheduleNoticeDismiss])
+        #expect(m.state == .notice(.copiedToClipboard(reason: "Three agents are already running")))
+    }
+
+    @Test("Text is rerouted to the clipboard when an agent took the focus")
+    func insertRerouted() {
+        var m = DictationStateMachine()
+        runToTranscript(&m, text: "hello world this is a test")
+        m.handle(.formatReady("Hello world, this is a test."))
+        let effects = m.handle(.insertRerouted)
+        #expect(effects == [.rescueToClipboard, .scheduleNoticeDismiss, .persist])
+        if case .notice(.copiedToClipboard) = m.state {} else { Issue.record("expected a clipboard notice") }
+        #expect(m.handle(.insertRerouted).isEmpty)
+    }
+
     @Test("A new press during the window is ignored rather than stacking a second utterance")
     func pressDuringWindowIgnored() {
         var m = DictationStateMachine()

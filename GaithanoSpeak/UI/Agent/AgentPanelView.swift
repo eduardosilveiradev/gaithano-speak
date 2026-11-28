@@ -15,6 +15,10 @@ struct AgentPanelView: View {
     /// transcript at the far end so a click that lands just after the runtime moved
     /// on resolves the approval the user was actually looking at, not the next one.
     var onDecision: (String, ApprovalDecision) -> Void
+    /// Stop a running run; take a finished one off screen. Buttons rather than esc:
+    /// esc belongs to dictation, and an agent runs alongside it.
+    var onStop: () -> Void = {}
+    var onDismiss: () -> Void = {}
 
     /// Anchor for the auto-scroll below.
     private let bottomID = "agent-transcript-bottom"
@@ -279,22 +283,15 @@ struct AgentPanelView: View {
 
     private var footer: some View {
         HStack(spacing: 12) {
-            if transcript.pendingApproval != nil {
-                keyHint("Y", "Allow")
-                keyHint("N", "Deny")
-                keyHint("A", "Allow all")
-            } else if transcript.phase.isActive {
-                keyHint("esc", "Stop")
-            } else {
-                keyHint("esc", "Close")
-            }
             Spacer(minLength: 0)
-            if !transcript.phase.isActive {
-                Text("hold left ⌃⌥ to follow up")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.white.opacity(0.35))
+            if transcript.phase.isActive {
+                Button("Stop", action: onStop)
+            } else {
+                Button("Close", action: onDismiss)
             }
         }
+        .buttonStyle(.borderless)
+        .font(.system(size: 11, weight: .medium))
     }
 
     private func keyHint(_ key: String, _ action: String) -> some View {
