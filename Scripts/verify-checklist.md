@@ -1,31 +1,32 @@
 # Gaithano Speak — Manual Verification Checklist
 
-Automated tests cover the pure logic (`swift test` in `Packages/SpeakCore`, 46 tests).
+Automated tests cover the pure logic (`swift test` in `Packages/SpeakCore`, 342 tests).
 Everything below needs a human because it touches TCC, the event tap, the
 pasteboard, and cross-app focus — none of which CI can honestly exercise.
 
 ## Setup
 - [ ] Build a signed app: `Scripts/build-app.sh debug`
-- [ ] Launch `build/Gaithano Speak.app`; grant Microphone + Accessibility when asked
+- [ ] Launch `build/Gaithano Speak.app`; grant Microphone + Accessibility when asked (Screen Recording is optional, for circling)
 - [ ] Complete onboarding; confirm the Parakeet model downloads and reports ready
 - [ ] Menu bar icon appears; no Dock icon
 
 ## Core loop — run each in TextEdit, Notes, Safari (text field), Slack, Terminal, Xcode
-- [ ] Hold Option, say a sentence, release → polished text lands at the cursor
+- [ ] Hold left ⌃⌥, say a sentence, release → polished text lands at the cursor
+- [ ] Right ⌃⌥ does nothing
 - [ ] Latency from key-release to inserted text feels ≲ 1.5 s (check `os_signpost` intervals in Instruments: `capture`, `asr`, `format`, `insert`)
 - [ ] Filler words removed, punctuation + capitalization added (formatting on)
 - [ ] Toggle formatting off → raw-but-cleaned text still inserts
 
 ## Gestures
-- [ ] Double-tap Option → locks hands-free; overlay shows "hands-free"; tap Option again to stop
+- [ ] Double-tap left ⌃⌥ → locks hands-free; the capsule shows "Hands-free"; press it again to stop
 - [ ] Press Esc mid-recording → cancels, nothing inserted
 - [ ] Press Esc mid-processing → cancels
 - [ ] Hold >5 min → auto-stops and transcribes (or lower `maxDuration` to test)
 
-## Option-as-modifier (must not break normal use)
-- [ ] ⌥ + ← / → (word jump) still works, no dictation triggered
-- [ ] ⌥ + e then a vowel (accent composition) still works
-- [ ] ⌥ + Tab / app shortcuts still work
+## Modifiers (must not break normal use)
+- [ ] ⌥ + ← / → (word jump) and ⌥ + e accent composition never start listening
+- [ ] Right ⌃⌥ shortcuts in other apps still work
+- [ ] A left ⌃⌥ shortcut in another app starts listening; saying nothing ends it with "Didn't catch that"
 
 ## Overlay
 - [ ] Flow Bar appears bottom-center while recording, waveform tracks your voice
@@ -85,3 +86,21 @@ key (formatter set to Claude) and the `claude` CLI installed.
 - [ ] Esc while an agent runs and nothing is being dictated → the agent keeps running (esc no longer stops agents)
 - [ ] Y / N / A typed in another app while an approval is pending → typed normally, not swallowed
 - [ ] Escalation mid-run (`--resume`) keeps the run's screen lease and its approvals
+
+## Circle to ask
+Needs Screen Recording.
+- [ ] Hold left ⌃⌥, drag around something → a white stroke follows the pointer, closes into a faint tint on release of the mouse, and the capsule shows "1 region"
+- [ ] The drag doesn't select text, right-click, or move anything in the app underneath
+- [ ] Say "what is this", release the keys → the answer streams into the panel, which grows smoothly; the circle fades when the first words arrive
+- [ ] ⌘↩ types the answer at the cursor; ⌘C copies it; esc closes
+- [ ] Circle a few lines of code and say "fix this" → the panel shows the corrected code alone; ⌘↩ types it
+- [ ] Hands-free (double-tap), hold ⌥ and drag → circles; dragging without ⌥ just moves the pointer
+- [ ] A click (no drag) while holding the keys does nothing and isn't passed to the app
+- [ ] Circle on a second display → the region captured is from that display
+- [ ] The circled image never contains the stroke or any Gaithano window
+
+## Overlay motion
+- [ ] Capsule → thinking → answer panel morph without a jump in size or a flash of empty box
+- [ ] A notice shrinks back quickly and fades
+- [ ] System Settings → Accessibility → Reduce Motion: no springs or travel, only quick fades; the lasso glow is softer
+- [ ] The dock chip opens on hover and closes when the pointer leaves; while closed, clicks in that corner reach the app beneath

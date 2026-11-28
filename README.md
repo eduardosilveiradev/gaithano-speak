@@ -1,8 +1,14 @@
 # Gaithano Speak
 
 Local-first, system-wide voice dictation for macOS — a Wispr Flow–style app that
-runs entirely on your Mac. Hold Right Command + Right Option anywhere, speak, release, and polished text
+runs entirely on your Mac. Hold left Control + left Option anywhere, speak, release, and polished text
 is typed into whatever app you're in. No subscription.
+
+Two things build on that one shortcut. Drag while you hold it to circle something on
+screen, and your words become a question about what you circled, answered in a panel.
+And if you have the Claude formatter set up with an API key, asking for something to
+be done ("open Safari and find tide times for Saturday") can hand it to an agent that
+works in the bottom-right corner while you keep dictating.
 
 - **On-device STT** — NVIDIA Parakeet TDT v3 via [FluidAudio](https://github.com/FluidInference/FluidAudio) (CoreML/ANE).
 - **On-device formatting** — Apple Intelligence (Foundation Models) cleans fillers, punctuation, and casing; falls back to deterministic cleanup when unavailable.
@@ -18,21 +24,19 @@ Two things can send your words off the machine, and both are choices you make:
   Anthropic to be punctuated, and the CLI keeps a copy of each one on disk under
   `~/.claude`. Expect two to five seconds per dictation, billed against your Claude
   plan's usage. The other three formatters never leave your Mac.
-- With the default **Vertex AI** provider, a Talk question sends your transcribed
-  words, any text you had selected, and the name of the frontmost app to Google.
-- **Vision is off by default.** Turning it on additionally uploads a screenshot of
-  your whole screen — every window visible on it, not just the one you're working
-  in — with each new question, and needs the Screen Recording permission.
-- Choosing the **Claude (claude CLI)** provider sends the same things to Anthropic
-  instead, on your Claude plan, and the CLI keeps a copy of each question on disk
-  under `~/.claude`. With vision on, the screenshot is written to a scratch folder
-  so the CLI can read it, and deleted once the answer arrives.
-- Choosing the **local server** provider (LM Studio / Ollama) keeps Talk on-device
-  too. It's also the automatic fallback when a cloud provider is unconfigured or
-  unreachable — including when the `claude` command can't be found.
+- **Circling something sends only what you circled.** A question about a circled
+  region sends your transcribed words, the image of that region (never the rest of the
+  screen), any text you had selected, and the frontmost app's name. With an Anthropic
+  API key it goes to Anthropic, using the formatter's model. Without one it goes to the
+  provider picked in Settings → Circle to ask: Google with **Vertex AI**, Anthropic
+  with the **Claude (claude CLI)** provider (which keeps a copy under `~/.claude`), or
+  nowhere with the **local server** provider (LM Studio / Ollama). Circling needs the
+  Screen Recording permission; nothing is captured until you draw.
+- **Agents act on your behalf, and ask first.** A handoff runs Claude Code with a
+  fixed set of tools for your desktop, Chrome and SmartThings. Anything sensitive
+  (typing, purchases, deleting, locks) waits for your approval in the corner dock.
 - **Reading answers aloud keeps everything local.** Speech is off by default. Turned
-  on, it speaks Talk answers only — never your dictation, and
-  never anything handed to Claude Code. The Qwen3-TTS engine runs on your machine
+  on, it speaks answers and agents' results only, never your dictation. The Qwen3-TTS engine runs on your machine
   through MLX, and the macOS engine is the system's own voice; neither sends any
   text anywhere.
 
@@ -49,7 +53,7 @@ uses whatever the `claude` CLI is already logged in as.
 
 ## Layout
 - `Packages/SpeakCore/` — pure, unit-tested core: the dictation state machine, personal dictionary, deterministic cleanup, prompt builder, settings, and the GRDB persistence layer. **No AppKit/CoreML deps** — runs under `swift test` in ~0.02s.
-- `GaithanoSpeak/` — the macOS app: audio capture, the global Right Command + Right Option hotkey, STT/formatter engines, text insertion, the floating overlay, menu bar, and settings/history/dictionary/onboarding UI.
+- `GaithanoSpeak/` — the macOS app: audio capture, the global left Control + left Option hotkey and lasso, STT/formatter engines, text insertion, the floating overlay, menu bar, and settings/history/dictionary/onboarding UI.
 - `Scripts/build-app.sh` — builds the executable and wraps it into a signed `.app`.
 - `Scripts/verify-checklist.md` — the manual test matrix.
 
@@ -62,19 +66,19 @@ cd Packages/SpeakCore && swift test
 Scripts/build-app.sh debug
 open "build/Gaithano Speak.app"
 ```
-First launch walks you through Microphone + Accessibility grants and the one-time
-model download. The app lives in the menu bar (no Dock icon).
+First launch walks you through Microphone and Accessibility (plus Screen Recording,
+optional, for circling) and the one-time model download. The app lives in the menu bar (no Dock icon).
 
 ## How it works
 ```
-Hold Option ─▶ AVAudioEngine capture ─▶ energy VAD trim
+Hold left ⌃⌥ ─▶ AVAudioEngine capture ─▶ energy VAD trim
            ─▶ Parakeet transcription ─▶ dictionary pass
            ─▶ Foundation Model cleanup (fallback: deterministic)
            ─▶ paste/keystroke insertion into the focused app ─▶ saved to history
 ```
 A pure `DictationStateMachine` (in `SpeakCore`) drives the whole flow; the
 `RecordingCoordinator` executes its effects against the real subsystems. That
-split is why the tricky parts — double-tap lock, Option-as-modifier passthrough,
+split is why the tricky parts — double-tap lock, modifier passthrough, the agent handoff window,
 secure-input handling, cancel paths — are exhaustively unit-tested.
 
 ## Status
