@@ -5,8 +5,7 @@ import SpeakCore
 
 /// Events the hotkey layer emits (a subset of `DictationEvent`).
 enum HotkeyEvent: Sendable {
-    /// One of the two chords went down. Which one decides where the utterance goes,
-    /// and it is fixed at this moment — see `HotkeyChord`.
+    /// The chord went down — see `HotkeyChord`.
     case chordDown(HotkeyChord)
     case chordUp(HotkeyChord)
     case otherKeyWhileOptionHeld
@@ -15,6 +14,12 @@ enum HotkeyEvent: Sendable {
     case copyAnswer
     /// ⌘⏎ while an answer is on screen: insert it at the cursor.
     case insertAnswer
+    /// A lasso stroke, in global CoreGraphics coordinates (top-left origin).
+    case lassoBegan(CGPoint)
+    case lassoMoved(CGPoint)
+    case lassoEnded(CGPoint)
+    /// Shift went down while the dictation chord is held: send this one to an agent.
+    case agentKeyPressed
 }
 
 /// The keyboard half of the Agent Mode approval gate.
@@ -44,7 +49,7 @@ enum HotkeyApprovalEvent: Sendable {
     }
 }
 
-/// Watches for the two push-to-talk chords system-wide using an active `CGEventTap`
+/// Watches for the push-to-talk chord system-wide using an active `CGEventTap`
 /// on a dedicated run-loop thread. Never consumes a modifier (so ⌃⌥-combos keep
 /// working); consumes Esc only while a dictation is active, and the bare letters
 /// `Y` / `N` / `A` only while an Agent Mode approval is actually pending.
@@ -64,6 +69,9 @@ final class HotkeyMonitor: @unchecked Sendable {
     private var active = false   // recording or processing — controls Esc consumption
     private var panelPresented = false  // an answer is on screen — enables ⌘C / ⌘⏎ / Esc
     private var approvalPending = false // the agent is stopped at the gate — enables Y / N / A
+    private var lassoArmed = false      // a recording is live — enables drawing with the mouse
+    private var lassoHandsFree = false  // that recording is hands-free: ⌥ must be held to draw
+    private var drawing = false         // a stroke is in progress
 
     /// Called on the main actor for each hotkey event.
     var onEvent: (@Sendable (HotkeyEvent) -> Void)?
@@ -108,6 +116,14 @@ final class HotkeyMonitor: @unchecked Sendable {
         lock.lock(); self.approvalPending = pending; lock.unlock()
     }
 
+    /// Whether the mouse may draw a lasso. This is a licence to swallow clicks, so it is
+    /// granted only while a recording is live, and a press is only taken while the chord
+    /// is physically held — or, hands-free, while Option is. Outside that the mouse
+    /// belongs to the user; a stroke already in progress is allowed to finish.
+    func setLassoArmed(_ armed: Bool, handsFree: Bool) {
+        lock.lock(); lassoArmed = armed; lassoHandsFree = handsFree; lock.unlock()
+    }
+
     func start() {
         guard thread == nil else { return }
         let thread = Thread { [weak self] in self?.runLoop() }
@@ -120,7 +136,10 @@ final class HotkeyMonitor: @unchecked Sendable {
     private func runLoop() {
         let mask: CGEventMask =
             (1 << CGEventType.flagsChanged.rawValue) |
-            (1 << CGEventType.keyDown.rawValue)
+            (1 << CGEventType.keyDown.rawValue) |
+            (1 << CGEventType.leftMouseDown.rawValue) |
+            (1 << CGEventType.leftMouseDragged.rawValue) |
+            (1 << CGEventType.leftMouseUp.rawValue)
         let refcon = Unmanaged.passUnretained(self).toOpaque()
 
         // Retry until the tap can be created. tapCreate returns nil until
@@ -173,6 +192,10 @@ final class HotkeyMonitor: @unchecked Sendable {
             return false
         }
 
+        if type == .leftMouseDown || type == .leftMouseDragged || type == .leftMouseUp {
+            return handleMouse(type: type, event: event)
+        }
+
         let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
 
         lock.lock()
@@ -198,6 +221,9 @@ final class HotkeyMonitor: @unchecked Sendable {
                 if let previous { emit(.chordUp(previous)) }
                 if let resolved { emit(.chordDown(resolved)) }
             }
+            if resolved != nil && event.flags.contains(.maskShift) {
+                emit(.agentKeyPressed)
+            }
             return false // never consume the modifier
         }
 
@@ -218,7 +244,7 @@ final class HotkeyMonitor: @unchecked Sendable {
                     emit(.copyAnswer)
                     return true
                 }
-                // ⌘⏎ rather than ⌥⏎: Option is the dictation key, so holding it would
+                // ⌘⏎ rather than ⌥⏎: Option is half the dictation chord, so holding it would
                 // start a new recording before Return ever arrived.
                 if keyCode == Self.kReturn && flags.contains(.maskCommand) {
                     emit(.insertAnswer)
@@ -255,11 +281,42 @@ final class HotkeyMonitor: @unchecked Sendable {
         return false
     }
 
-    /// Read left/right Control and Option, and right Command, out of an event's flags.
+    /// Mouse events, while a lasso may be drawn. Consumed for the whole stroke: a
+    /// Control-held click would otherwise reach the app as a right-click, and the drag
+    /// would select text under the circle the user is drawing.
+    private func handleMouse(type: CGEventType, event: CGEvent) -> Bool {
+        lock.lock()
+        let armed = lassoArmed
+        let handsFree = lassoHandsFree
+        let chordHeld = activeChord != nil
+        let inStroke = drawing
+        lock.unlock()
+
+        let point = event.location
+        switch type {
+        case .leftMouseDown:
+            let optionHeld = event.flags.contains(.maskAlternate)
+            guard armed, chordHeld || (handsFree && optionHeld) else { return false }
+            lock.lock(); drawing = true; lock.unlock()
+            emit(.lassoBegan(point))
+            return true
+        case .leftMouseDragged:
+            guard inStroke else { return false }
+            emit(.lassoMoved(point))
+            return true
+        default:
+            guard inStroke else { return false }
+            lock.lock(); drawing = false; lock.unlock()
+            emit(.lassoEnded(point))
+            return true
+        }
+    }
+
+    /// Read left/right Control and Option out of an event's flags.
     ///
     /// `.maskControl` / `.maskAlternate` are set by *either* side and so cannot tell
-    /// ⌃⌥ on the right from ⌃⌥ on the left — which is the entire distinction between
-    /// dictating and running the agent. The device-dependent bits below
+    /// ⌃⌥ on the left (dictation) from ⌃⌥ on the right (left free for every other
+    /// app's shortcuts). The device-dependent bits below
     /// (`NX_DEVICEL*` / `NX_DEVICER*`, from `IOKit/hidsystem/IOLLEvent.h`) are the
     /// only place that side survives in a `CGEvent`.
     private static func heldModifiers(in flags: CGEventFlags) -> HeldModifiers {
@@ -269,7 +326,6 @@ final class HotkeyMonitor: @unchecked Sendable {
         if raw & 0x0000_2000 != 0 { held.insert(.rightControl) }
         if raw & 0x0000_0020 != 0 { held.insert(.leftOption) }
         if raw & 0x0000_0040 != 0 { held.insert(.rightOption) }
-        if raw & 0x0000_0010 != 0 { held.insert(.rightCommand) }
         return held
     }
 

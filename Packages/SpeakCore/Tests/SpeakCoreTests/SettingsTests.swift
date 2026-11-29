@@ -4,9 +4,9 @@ import Foundation
 
 @Suite("App settings persistence")
 struct SettingsTests {
-    @Test("Default hotkey is Right Command plus Right Option")
+    @Test("Default hotkey is Left Control plus Left Option")
     func defaultHotkeyChord() {
-        #expect(AppSettings.default.hotkey.displayName == "Right Command + Right Option (⌘⌥)")
+        #expect(AppSettings.default.hotkey.displayName == "Left Control + Left Option (⌃⌥)")
     }
 
 
@@ -37,5 +37,6 @@ struct SettingsTests {
         // Unspecified fields take their defaults, not a decode failure.
         #expect(decoded.pauseAudioWhileListening == AppSettings.default.pauseAudioWhileListening)
         #expect(decoded.engine == AppSettings.default.engine)
+        #expect(decoded.lassoEnabled)
     }
 }

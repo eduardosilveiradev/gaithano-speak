@@ -86,11 +86,6 @@ final class ClaudeAgentRuntime {
         let stream = AsyncStream<AgentEvent>.makeStream(bufferingPolicy: .unbounded)
         events = stream.stream
         sink = stream.continuation
-        // The spec's "app termination deletes expired temporary data on the next
-        // launch if an earlier shutdown could not clean it up" — a crash mid-run is
-        // exactly the case where the 15-minute deletion promise otherwise quietly
-        // becomes forever.
-        Self.purgeStaleScratch()
         scratch = Self.makeScratchDirectory()
     }
 
@@ -99,7 +94,9 @@ final class ClaudeAgentRuntime {
     /// Begin a request. Any turn still running is killed first: the spec makes a new
     /// spoken request a cancellation, and two Claudes acting on one screen is worse
     /// than either alone.
-    func start(request text: String) {
+    /// `note` is context for the model only — "the user circled part of the screen" —
+    /// and never part of the request the panel shows as what the user said.
+    func start(request text: String, note: String? = nil) {
         // Silently, because `.requestStarted` clears the transcript a moment later —
         // a `.cancelled` the user never sees drawn is noise in the event log.
         stopTurn(silently: true)
@@ -118,7 +115,7 @@ final class ClaudeAgentRuntime {
 
         let mine = generation
         turn = Task { [weak self] in
-            await self?.drive(request: Self.requestPrompt(text), generation: mine)
+            await self?.drive(request: Self.requestPrompt(text, note: note), generation: mine)
         }
     }
 
@@ -402,9 +399,27 @@ final class ClaudeAgentRuntime {
     /// argument — a transcript starting with a dash would be read as a flag. The
     /// envelope guarantees a letter, and once `--resume` is in play it also marks
     /// where this request's words start in a conversation that already has several.
-    static func requestPrompt(_ text: String) -> String {
-        "User request: \(text.trimmingCharacters(in: .whitespacesAndNewlines))"
+    static func requestPrompt(_ text: String, note: String? = nil) -> String {
+        let request = "User request: \(text.trimmingCharacters(in: .whitespacesAndNewlines))"
+        guard let note, !note.isEmpty else { return request }
+        return request + "\n\n" + note
     }
+
+    /// Tells the run a circled region exists and how to see it. The image itself only
+    /// ever travels as MCP image content through `view_selection`, never as a path.
+    /// Without it a run read the whole screen, picked a different window than the one
+    /// the user was talking to, and clicked there.
+    static func placeNote(_ place: String) -> String {
+        "The user was in \(place) when they asked. \"This\", \"here\" and anything the request " +
+        "names without saying where (\"the model\", \"the settings\") refer to that window. " +
+        "Act there unless the request clearly points elsewhere, and if that window isn't " +
+        "where it should be, bring it to the front before clicking."
+    }
+
+    static let circledRegionNote = """
+        The user circled part of their screen while asking. Call the view_selection \
+        tool to see it before acting; "this" and "here" refer to what is in it.
+        """
 
     /// `ClaudeCLIFormatter.childEnvironment()` with thinking put **back on**.
     ///
@@ -420,6 +435,9 @@ final class ClaudeAgentRuntime {
         var environment = ClaudeCLIFormatter.childEnvironment()
         environment.removeValue(forKey: "MAX_THINKING_TOKENS")
         environment.removeValue(forKey: "CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING")
+        // Load every proxied tool's definition up front. Deferred, a run spent a
+        // `ToolSearch` round trip before its first click and again for each new tool.
+        environment["ENABLE_TOOL_SEARCH"] = "false"
         return environment
     }
 
@@ -472,7 +490,12 @@ final class ClaudeAgentRuntime {
         return directory
     }
 
-    private static func purgeStaleScratch() {
+    /// The spec's "app termination deletes expired temporary data on the next launch if
+    /// an earlier shutdown could not clean it up" — a crash mid-run is exactly the case
+    /// where the 15-minute deletion promise otherwise quietly becomes forever. Called
+    /// once per launch by `AgentFleet`, never per runtime: several runtimes are alive at
+    /// once, and each one's purge would delete a sibling's working directory.
+    static func purgeStaleScratch() {
         let fm = FileManager.default
         let contents = (try? fm.contentsOfDirectory(at: scratchRoot,
                                                     includingPropertiesForKeys: [.contentModificationDateKey],

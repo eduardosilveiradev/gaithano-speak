@@ -1,31 +1,32 @@
 # Gaithano Speak — Manual Verification Checklist
 
-Automated tests cover the pure logic (`swift test` in `Packages/SpeakCore`, 46 tests).
+Automated tests cover the pure logic (`swift test` in `Packages/SpeakCore`, 346 tests).
 Everything below needs a human because it touches TCC, the event tap, the
 pasteboard, and cross-app focus — none of which CI can honestly exercise.
 
 ## Setup
 - [ ] Build a signed app: `Scripts/build-app.sh debug`
-- [ ] Launch `build/Gaithano Speak.app`; grant Microphone + Accessibility when asked
+- [ ] Launch `build/Gaithano Speak.app`; grant Microphone + Accessibility when asked (Screen Recording is optional, for circling)
 - [ ] Complete onboarding; confirm the Parakeet model downloads and reports ready
 - [ ] Menu bar icon appears; no Dock icon
 
 ## Core loop — run each in TextEdit, Notes, Safari (text field), Slack, Terminal, Xcode
-- [ ] Hold Option, say a sentence, release → polished text lands at the cursor
+- [ ] Hold left ⌃⌥, say a sentence, release → polished text lands at the cursor
+- [ ] Right ⌃⌥ does nothing
 - [ ] Latency from key-release to inserted text feels ≲ 1.5 s (check `os_signpost` intervals in Instruments: `capture`, `asr`, `format`, `insert`)
 - [ ] Filler words removed, punctuation + capitalization added (formatting on)
 - [ ] Toggle formatting off → raw-but-cleaned text still inserts
 
 ## Gestures
-- [ ] Double-tap Option → locks hands-free; overlay shows "hands-free"; tap Option again to stop
+- [ ] Double-tap left ⌃⌥ → locks hands-free; the capsule shows "Hands-free"; press it again to stop
 - [ ] Press Esc mid-recording → cancels, nothing inserted
 - [ ] Press Esc mid-processing → cancels
 - [ ] Hold >5 min → auto-stops and transcribes (or lower `maxDuration` to test)
 
-## Option-as-modifier (must not break normal use)
-- [ ] ⌥ + ← / → (word jump) still works, no dictation triggered
-- [ ] ⌥ + e then a vowel (accent composition) still works
-- [ ] ⌥ + Tab / app shortcuts still work
+## Modifiers (must not break normal use)
+- [ ] ⌥ + ← / → (word jump) and ⌥ + e accent composition never start listening
+- [ ] Right ⌃⌥ shortcuts in other apps still work
+- [ ] A left ⌃⌥ shortcut in another app starts listening; saying nothing ends it with "Didn't catch that"
 
 ## Overlay
 - [ ] Flow Bar appears bottom-center while recording, waveform tracks your voice
@@ -87,3 +88,57 @@ launches and once more later. The first read is the one that races the tree buil
 - [ ] Dictate ordinary sentences with grammar the model fixes (there/their, its/it's) → nothing is ever learned
 - [ ] "Forget everything learned" removes ✦ entries and leaves hand-typed ones untouched
 - [ ] Turn the toggle off → no new suggestions accumulate; existing entries keep working
+
+## Agent handoff and parallel agents
+None of this has run against a live Claude Code session yet. Needs an Anthropic API
+key (formatter set to Claude) and the `claude` CLI installed.
+- [ ] Say "open Safari and find tide times for Saturday" → the handoff card appears; after 1.5 s an agent run starts and dictation is usable immediately
+- [ ] During the 1.5 s window, esc → nothing runs; ⌘↩ → the words are typed instead
+- [ ] Into a field that already has text, the same sentence is typed, never handed off
+- [ ] Dictating "turn off the lights when you leave tonight, thanks" into an empty Notes doc is typed, not handed off
+- [ ] In T3 Code, "Agent, change the model to Opus 5.5 on medium effort" → handoff card with "Change the model to Opus 5.5 on medium effort" (the word "agent" stripped)
+- [ ] Hold ⌃⌥, press Shift, say "change the model to Opus" → the pill shows "Agent"; on release the handoff card appears, whatever the formatter
+- [ ] "Agents should run in parallel" is typed, not handed off
+- [ ] Known, accepted: in an empty chat composer, "fix the failing test…" may hand off — ⌘↩ within 1.5 s types it
+- [ ] In T3 Code with text already in the composer, a three-word dictation continues it with the right casing and spacing (context merging now runs in Electron apps, and forces the model for short utterances)
+- [ ] Two agents waiting for approval, dock open on the newer one: Y approves the newer one's action, not the older one's
+- [ ] Start two agents that both use the browser → the second shows "Waiting for the screen" until the first ends, then proceeds
+- [ ] Start a desktop agent and a SmartThings agent → both progress at once
+- [ ] Start a fourth agent while three run → the words go to the clipboard with "Three agents are already running"
+- [ ] Two runs each raise an approval → answering one leaves the other pending and on screen
+- [ ] Stop a run parked at an approval → its prompt disappears, nothing it was waiting to do runs, and the other runs carry on
+- [ ] While an agent works in another app, dictate into your own doc; if the agent switched apps mid-sentence, the text lands on the clipboard with a notice instead of in the agent's window
+- [ ] Esc while an agent runs and nothing is being dictated → the agent keeps running (esc no longer stops agents)
+- [ ] Y / N / A typed in another app while an approval is pending → typed normally, not swallowed
+- [ ] Escalation mid-run (`--resume`) keeps the run's screen lease and its approvals
+
+## Agent cursors and steps
+- [ ] A run that clicks shows a coloured arrow with the request's first words; it glides to each click and a ring pulses as the click lands
+- [ ] Dock steps read "Click…", "Scroll…", never "Refused a tool outside Agent Mode's allowlist"
+- [ ] No ToolSearch step before the first click
+- [ ] Ask from T3 Code while another app's window is visible → the agent acts in T3 Code
+- [ ] On a secondary display, the arrow appears on that display
+- [ ] When a run finishes, its steps fold into one "N steps" row above the result; clicking it opens and closes them
+- [ ] "Agent, change the effort to medium" in T3 Code → it opens the model menu and the click on Medium selects it (real mouse click, not an accessibility press); your own pointer ends up where you left it
+- [ ] The arrow goes away when the run ends or is stopped; Reduce Motion fades it between points
+
+## Circle to ask
+Needs Screen Recording.
+- [ ] Hold left ⌃⌥, drag around something → a white stroke follows the pointer, closes into a faint tint on release of the mouse, and the capsule shows "1 region"
+- [ ] The drag doesn't select text, right-click, or move anything in the app underneath
+- [ ] Say "what is this", release the keys → the answer streams into the panel, which grows smoothly; the circle fades when the first words arrive
+- [ ] ⌘↩ types the answer at the cursor; ⌘C copies it; esc closes
+- [ ] Circle a few lines of code and say "fix this" → the panel shows the corrected code alone; ⌘↩ types it
+- [ ] Hands-free (double-tap), hold ⌥ and drag → circles; dragging without ⌥ just moves the pointer
+- [ ] A click (no drag) while holding the keys does nothing and isn't passed to the app
+- [ ] With Screen Recording off, circle and ask → a notice says circling needs Screen Recording, and the question is on the clipboard (not typed, not answered blind)
+- [ ] Settings › Circle to ask off → dragging while holding the keys drags in the app as usual
+- [ ] With an answer up, hold the keys and speak without circling → the card says "Listening", then the words are typed and the card closes
+- [ ] Circle on a second display → the region captured is from that display
+- [ ] The circled image never contains the stroke or any Gaithano window
+
+## Overlay motion
+- [ ] Capsule → thinking → answer panel morph without a jump in size or a flash of empty box
+- [ ] A notice shrinks back quickly and fades
+- [ ] System Settings → Accessibility → Reduce Motion: no springs or travel, only quick fades; the lasso glow is softer
+- [ ] The dock chip opens on hover and closes when the pointer leaves; while closed, clicks in that corner reach the app beneath

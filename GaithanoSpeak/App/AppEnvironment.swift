@@ -15,7 +15,7 @@ final class AppEnvironment {
     private let settingsStore = SettingsStore()
     private let hotkeyMonitor = HotkeyMonitor()
     private let secureWatcher = SecureInputWatcher()
-    private let overlay = OverlayPanelController()
+    private let overlay: OverlayPanelController
 
     // NOTE: no `didSet` here — under the @Observable macro, a stored property's
     // didSet does not reliably fire, so persistence is done explicitly through
@@ -105,6 +105,7 @@ final class AppEnvironment {
             settings: loaded
         )
 
+        self.overlay = OverlayPanelController(coordinator: coordinator, fleet: coordinator.agents)
         wire()
     }
 
@@ -117,20 +118,12 @@ final class AppEnvironment {
         }
         hotkeyMonitor.onApprovalEvent = { [weak self] event in
             MainActor.assumeIsolated {
-                self?.coordinator.resolveApproval(decision: event.decision)
+                guard let self else { return }
+                self.coordinator.agents.resolveShown(selected: self.overlay.dock.selectedID, event.decision)
             }
         }
-        coordinator.onStateChange = { [weak self] state in
-            guard let self else { return }
-            self.updateAgentPanel()
-            self.overlay.update(state: state, level: self.coordinator.audioLevel,
-                                partial: self.coordinator.livePartial,
-                                arming: self.coordinator.armingProgress,
-                                levels: self.coordinator.levelHistory,
-                                mode: self.coordinator.mode,
-                                answerText: self.coordinator.answerText,
-                                showsAnswerPanel: self.coordinator.showsAnswerPanel,
-                                history: self.coordinator.talkHistory)
+        coordinator.onStateChange = { [weak self] _ in
+            self?.refreshOverlays()
         }
         secureWatcher.onChange = { [weak self] active in
             self?.coordinator.setSecureInput(active)
@@ -144,13 +137,22 @@ final class AppEnvironment {
         refreshLearnedTerms()
     }
 
-    /// Cheap when nothing changed: the controller compares the transcript it last drew
-    /// (`AgentTranscript` is `Equatable`) and only rebuilds the SwiftUI tree on a real
-    /// difference, so this is safe to call from the render loop.
-    private func updateAgentPanel() {
-        overlay.updateAgent(transcript: coordinator.agentTranscript) { [weak self] id, decision in
-            self?.coordinator.resolveApproval(id: id, decision: decision)
-        }
+    /// Whether the centre overlay has anything to show.
+    private var overlayVisible: Bool {
+        coordinator.state.showsOverlay || coordinator.showsAnswerPanel || coordinator.lassoPhase != .none
+    }
+
+    /// Window placement and the hotkey's licences. The views inside observe the
+    /// coordinator and the fleet themselves, so nothing here redraws them.
+    private func refreshOverlays() {
+        overlay.update(visible: overlayVisible)
+        let roster = coordinator.agents.roster
+        overlay.updateDock(hasRuns: !roster.isEmpty)
+        overlay.updateCursors()
+        // The licence to swallow three bare letters system-wide: only while the dock
+        // is open under the pointer and something in it is actually waiting.
+        hotkeyMonitor.setApprovalPending(overlay.dock.expanded
+                                         && roster.keyboardApproval(selected: overlay.dock.selectedID) != nil)
     }
 
     /// Start system monitors once permissions are in place.
@@ -166,42 +168,24 @@ final class AppEnvironment {
         Task { @MainActor in
             while true {
                 try? await Task.sleep(for: .seconds(60))
-                await coordinator.expireAgentConversationIfIdle()
+                coordinator.agents.expireIdle()
             }
         }
-        // Keep the overlay's waveform live by polling the coordinator's level.
+        // The waveform samples the mic level, and the dock reads the pointer for hover,
+        // so this loop runs fast only while either is on screen.
         Task { @MainActor in
             while true {
-                if coordinator.state.showsOverlay {
-                    // 60 fps while the overlay is visible: smooth cursor-follow,
-                    // waveform, and arming bar. State transitions still drive show/
-                    // hide via onStateChange, so idle can poll lazily.
-                    coordinator.pushWaveformSample()
-                    updateAgentPanel()
-                    overlay.update(state: coordinator.state, level: coordinator.audioLevel,
-                                   partial: coordinator.livePartial,
-                                   arming: coordinator.armingProgress,
-                                   levels: coordinator.levelHistory,
-                                   mode: coordinator.mode,
-                                   answerText: coordinator.answerText,
-                                   showsAnswerPanel: coordinator.showsAnswerPanel,
-                                   history: coordinator.talkHistory)
-                    try? await Task.sleep(nanoseconds: 16_666_666) // ~60 fps
-                } else {
-                    // The agent panel outlives the Flow Bar: it stays up through a
-                    // finished result and a follow-up, both of which are "idle" here.
-                    updateAgentPanel()
-                    try? await Task.sleep(nanoseconds: 100_000_000) // idle: light poll
-                }
+                coordinator.pushWaveformSample()
+                refreshOverlays()
+                let interval: Duration = overlayVisible ? .milliseconds(16)
+                    : coordinator.agents.roster.isEmpty ? .milliseconds(100) : .milliseconds(33)
+                try? await Task.sleep(for: interval)
             }
         }
     }
 
     func prepareModels() {
         Task { await modelManager.prepareIfNeeded() }
-        // Best-effort: warm up the separate streaming preview model in the
-        // background so the live transcription bubble has ghost text ready.
-        coordinator.prepareLivePreview()
     }
 
     // MARK: - Data actions

@@ -118,6 +118,46 @@ enum ScreenCapture {
         }
     }
 
+    /// A JPEG of `region` — global CoreGraphics coordinates, as the lasso reports them —
+    /// on whichever display it is on, or nil if we can't.
+    ///
+    /// Cropped at the display's native resolution and only then scaled, so a small
+    /// circle around a line of code keeps every pixel it has: cropping a 1536px
+    /// full-screen capture instead would hand the model a smudge. Our own windows are
+    /// excluded, so the stroke itself never appears in the picture.
+    static func captureRegion(_ region: CGRect) async -> Data? {
+        guard CGPreflightScreenCaptureAccess() else {
+            Log.talk.info("Screen Recording permission not granted; the circled region can't be read")
+            return nil
+        }
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            let center = CGPoint(x: region.midX, y: region.midY)
+            guard let display = content.displays.first(where: { CGDisplayBounds($0.displayID).contains(center) })
+                    ?? content.displays.first else { return nil }
+            let bounds = CGDisplayBounds(display.displayID)
+            // `sourceRect` is in the display's own points, top-left origin.
+            let local = region.intersection(bounds).offsetBy(dx: -bounds.minX, dy: -bounds.minY)
+            guard local.width >= 1, local.height >= 1 else { return nil }
+
+            let ourselves = content.applications.filter { $0.bundleIdentifier == Bundle.main.bundleIdentifier }
+            let filter = SCContentFilter(display: display, excludingApplications: ourselves, exceptingWindows: [])
+            let config = SCStreamConfiguration()
+            let scale = CGFloat(filter.pointPixelScale)
+            config.sourceRect = local
+            config.width = Int((local.width * scale).rounded())
+            config.height = Int((local.height * scale).rounded())
+            config.showsCursor = false
+            config.captureResolution = .best
+
+            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+            return jpeg(from: image)?.data
+        } catch {
+            Log.talk.error("Region capture failed: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
     /// The display under the pointer — the one the user is actually looking at, and
     /// the same rule the overlay uses to pick a screen. Falls back to the first
     /// available so a multi-monitor edge case still returns something.

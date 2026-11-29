@@ -230,8 +230,6 @@ public enum AgentPhase: Equatable, Sendable {
 public struct AgentTranscript: Equatable, Sendable {
     public var phase: AgentPhase
     public var model: AgentModelTier
-    /// Live transcription while the user is still speaking.
-    public var partialTranscript: String
     /// The request being worked on, once it has been transcribed.
     public var request: String
     public var steps: [AgentStep]
@@ -249,7 +247,6 @@ public struct AgentTranscript: Equatable, Sendable {
 
     public init(phase: AgentPhase = .idle,
                 model: AgentModelTier = .sonnet,
-                partialTranscript: String = "",
                 request: String = "",
                 steps: [AgentStep] = [],
                 pendingApproval: AgentApprovalRequest? = nil,
@@ -259,7 +256,6 @@ public struct AgentTranscript: Equatable, Sendable {
                 allowAllForRun: Bool = false) {
         self.phase = phase
         self.model = model
-        self.partialTranscript = partialTranscript
         self.request = request
         self.steps = steps
         self.pendingApproval = pendingApproval
@@ -279,7 +275,6 @@ public enum AgentEvent: Equatable, Sendable {
     /// A new request is starting. Resets everything that is per-request, including
     /// "allow all", and returns the ladder to Sonnet.
     case requestStarted(String)
-    case partialTranscript(String)
     case phase(AgentPhase)
     case escalated(to: AgentModelTier, reason: String)
     /// Insert the step, or replace the one with the same id. The runtime sends the
@@ -305,7 +300,6 @@ extension AgentTranscript {
             // single request and no further.
             phase = .thinking
             model = .sonnet
-            partialTranscript = ""
             request = text
             steps = []
             pendingApproval = nil
@@ -313,9 +307,6 @@ extension AgentTranscript {
             response = ""
             escalationNotice = nil
             allowAllForRun = false
-
-        case let .partialTranscript(text):
-            partialTranscript = text
 
         case let .phase(next):
             phase = next

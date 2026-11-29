@@ -1,102 +1,220 @@
 import SwiftUI
 import SpeakCore
 
+/// The settings window: a sidebar of sections, like System Settings, each a grouped
+/// form. Every existing preference is here; what changed is where it lives.
 struct SettingsView: View {
     @Bindable var environment: AppEnvironment
     @State private var launchAtLogin = LaunchAtLogin.isEnabled
     @State private var serverTest: String?
-    @State private var needsScreenRecording = false
     @State private var speechTestRunning = false
+    @State private var pane: Pane = .dictation
 
-    var body: some View {
-        Form {
-            Section("Dictation") {
-                Picker("Push-to-talk key", selection: bind(\.hotkey)) {
-                    ForEach(HotkeyChoice.allCases, id: \.self) { choice in
-                        Text(choice.displayName).tag(choice)
-                    }
-                }
-                if environment.settings.hotkey == .fn {
-                    Text("Set System Settings → Keyboard → “Press 🌐 key to” → Do Nothing, and turn off the double-press Dictation shortcut so they don’t collide.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Toggle("Hands-free lock (double-tap)", isOn: bind(\.handsFreeEnabled))
-                Toggle("Play start/stop sounds", isOn: bind(\.playSounds))
-                Toggle("Pause other audio while listening", isOn: bind(\.pauseAudioWhileListening))
-                Text("Sends the play/pause media key (needs Accessibility). Only fires when audio is actually playing, so it won’t start music when nothing was on.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Text("Dictation starts the instant you press the key. The trade-off: Option combos like ⌥← or Raycast’s shortcuts will also start one — tap esc, or just let it transcribe nothing.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+    enum Pane: String, CaseIterable, Identifiable {
+        case general, dictation, formatting, circle, agents, speech, dictionary
+        var id: String { rawValue }
 
-            Section("Transcription") {
-                Picker("Engine", selection: bind(\.engine)) {
-                    Text(EngineID.parakeet.displayName).tag(EngineID.parakeet)
-                }
-                .disabled(true)
-                statusRow
-            }
-
-            Section("Formatting") {
-                Toggle("Clean up transcripts", isOn: bind(\.formattingEnabled))
-                Picker("Formatter", selection: bind(\.preferredFormatter)) {
-                    Text(FormatterID.foundationModel.displayName).tag(FormatterID.foundationModel)
-                    Text(FormatterID.localServer.displayName).tag(FormatterID.localServer)
-                    Text(FormatterID.claude.displayName).tag(FormatterID.claude)
-                    Text(FormatterID.deterministic.displayName).tag(FormatterID.deterministic)
-                }
-                .disabled(!environment.settings.formattingEnabled)
-                if environment.settings.preferredFormatter == .foundationModel && !FoundationModelFormatter.isAvailable() {
-                    Text("Apple Intelligence is off or unavailable — falling back to basic cleanup.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                if environment.settings.preferredFormatter == .localServer {
-                    localServerFields
-                }
-                if environment.settings.preferredFormatter == .claude {
-                    claudeFormatterFields
-                }
-            }
-
-            Section("Dictionary") {
-                Toggle("Learn terms from corrections", isOn: bind(\.dictionaryLearningEnabled))
-                Text("When the formatter fixes the same name or acronym a few times, it becomes a dictionary entry — so the fix happens instantly next time, even on short utterances and when the model isn’t running.")
-                    .font(.caption).foregroundStyle(.secondary)
-
-                if environment.settings.dictionaryLearningEnabled {
-                    Toggle("Add new spellings without asking", isOn: bind(\.dictionaryLearningAutoAccept))
-                    // The honest version of what this trades away. Capitalisation is
-                    // visible when it's wrong; a swapped word reads as correct to the
-                    // person who meant to say it.
-                    Text(environment.settings.dictionaryLearningAutoAccept
-                         ? "Words that change spelling — “gee are dee bee” → “GRDB” — are added on their own. A wrong one will keep replacing that word until you delete it in Dictionary."
-                         : "Capitalisation fixes are added on their own. Anything that changes a word’s spelling waits for you in Dictionary.")
-                        .font(.caption).foregroundStyle(.secondary)
-
-                    if !environment.learnedSuggestions.isEmpty {
-                        Text("^[\(environment.learnedSuggestions.count) suggestion](inflect: true) waiting in Dictionary.")
-                            .font(.caption)
-                    }
-
-                    Button("Forget everything learned") {
-                        environment.forgetLearnedTerms()
-                    }
-                    .help("Removes learned entries and starts counting from scratch. Entries you added yourself are kept.")
-                }
-            }
-
-            speechSection
-
-            Section("General") {
-                Toggle("Launch at login", isOn: $launchAtLogin)
-                    .onChange(of: launchAtLogin) { _, newValue in
-                        LaunchAtLogin.set(newValue)
-                        environment.updateSetting(\.launchAtLogin, newValue)
-                    }
+        var title: String {
+            switch self {
+            case .general: "General"
+            case .dictation: "Dictation"
+            case .formatting: "Formatting"
+            case .circle: "Circle to ask"
+            case .agents: "Agents"
+            case .speech: "Speech"
+            case .dictionary: "Dictionary"
             }
         }
-        .formStyle(.grouped)
-        .frame(width: 460, height: 420)
+
+        var symbol: String {
+            switch self {
+            case .general: "gearshape"
+            case .dictation: "mic"
+            case .formatting: "text.alignleft"
+            case .circle: "circle.dashed"
+            case .agents: "square.grid.2x2"
+            case .speech: "speaker.wave.2"
+            case .dictionary: "book.closed"
+            }
+        }
+    }
+
+    var body: some View {
+        NavigationSplitView {
+            List(Pane.allCases, selection: $pane) { pane in
+                Label(pane.title, systemImage: pane.symbol).tag(pane)
+            }
+            .navigationSplitViewColumnWidth(min: 170, ideal: 180, max: 220)
+        } detail: {
+            Form { detail }
+                .formStyle(.grouped)
+                .navigationTitle(pane.title)
+        }
+        .frame(minWidth: 680, minHeight: 500)
+    }
+
+    @ViewBuilder private var detail: some View {
+        switch pane {
+        case .general: generalPane
+        case .dictation: dictationPane
+        case .formatting: formattingPane
+        case .circle: circlePane
+        case .agents: agentsPane
+        case .speech: speechSection
+        case .dictionary: dictionaryPane
+        }
+    }
+
+    // MARK: Panes
+
+    @ViewBuilder private var generalPane: some View {
+        Section {
+            Toggle("Open at login", isOn: $launchAtLogin)
+                .onChange(of: launchAtLogin) { _, newValue in
+                    LaunchAtLogin.set(newValue)
+                    environment.updateSetting(\.launchAtLogin, newValue)
+                }
+        }
+        Section("Speech recognition") {
+            LabeledContent("Model", value: EngineID.parakeet.displayName)
+            statusRow
+        }
+    }
+
+    @ViewBuilder private var dictationPane: some View {
+        Section("Shortcut") {
+            LabeledContent("Hold to talk") { ShortcutKeys() }
+            Toggle("Double-tap for hands-free", isOn: bind(\.handsFreeEnabled))
+            Text("Listening starts the instant you press the keys, so other apps’ shortcuts on left ⌃⌥ start it too. Press esc, or don’t speak, and nothing happens.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        Section("While you talk") {
+            Toggle("Play start and stop sounds", isOn: bind(\.playSounds))
+            Toggle("Pause music and video", isOn: bind(\.pauseAudioWhileListening))
+            Text("Sends the play/pause key only when something is actually playing, so it never starts music that was off.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var formattingPane: some View {
+        Section {
+            Toggle("Clean up what I say", isOn: bind(\.formattingEnabled))
+            Picker("Formatter", selection: bind(\.preferredFormatter)) {
+                Text(FormatterID.foundationModel.displayName).tag(FormatterID.foundationModel)
+                Text(FormatterID.localServer.displayName).tag(FormatterID.localServer)
+                Text(FormatterID.claude.displayName).tag(FormatterID.claude)
+                Text(FormatterID.deterministic.displayName).tag(FormatterID.deterministic)
+            }
+            .disabled(!environment.settings.formattingEnabled)
+            if environment.settings.preferredFormatter == .foundationModel && !FoundationModelFormatter.isAvailable() {
+                Text("Apple Intelligence is off or unavailable, so basic cleanup is used instead.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        if environment.settings.preferredFormatter == .localServer {
+            Section("Local server") { localServerFields }
+        }
+        if environment.settings.preferredFormatter == .claude {
+            Section("Claude") { claudeFormatterFields }
+        }
+    }
+
+    /// The lasso turns an utterance into a question about what was circled. Where that
+    /// question goes — and the picture with it — is the thing this pane has to be
+    /// plain about.
+    @ViewBuilder private var circlePane: some View {
+        Section {
+            Toggle("Circle to ask", isOn: bind(\.lassoEnabled))
+            Text("Hold ⌃⌥ and drag around something on screen, then ask about it: “what is this”, “fix this”. In hands-free mode, hold ⌥ while you drag.")
+                .font(.callout)
+            if environment.settings.lassoEnabled && !PermissionsService.screenRecordingGranted {
+                HStack {
+                    Label("Needs Screen Recording to see what you circle.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                    Spacer()
+                    Button("Open Settings") { PermissionsService.openScreenRecordingSettings() }
+                }
+                .font(.caption)
+            }
+        }
+        if environment.settings.preferredFormatter == .claude, AnthropicAPIFormatter.apiKey() != nil {
+            Section("Answered by Claude") {
+                Text("Your question and the circled region go to Anthropic’s API, using the same model as the Claude formatter (\(environment.settings.formatterClaudeModel)). Only the region you drew is sent, never the rest of the screen.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        } else {
+            Section("Answered by") {
+                Picker("Provider", selection: bind(\.talkProvider)) {
+                    ForEach(TalkProviderID.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                }
+                switch environment.settings.talkProvider {
+                case .vertexGemini: vertexFields
+                case .claudeCode: claudeTalkFields
+                case .localServer:
+                    Text("Uses the local server from Formatting. Nothing leaves your Mac.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Text(environment.settings.talkProvider.isCloud
+                     ? "The circled region and your question are sent to \(environment.settings.talkProvider.destinationPhrase) with each question."
+                     : "The circled region and your question stay on your Mac.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private var agentsPane: some View {
+        Section {
+            Toggle("Let dictation start agents", isOn: bind(\.agentHandoffEnabled))
+            Text("To send something to an agent, start with “Agent,” or press Shift while you hold ⌃⌥. With the Claude formatter and an API key, requests to do something in apps, the browser or your home can also go to an agent on their own; you get 1.5 seconds to type them instead.")
+                .font(.caption).foregroundStyle(.secondary)
+            Picker("Time to cancel", selection: bind(\.agentHandoffDelay)) {
+                Text("None").tag(0.0)
+                Text("1.5 seconds").tag(1.5)
+                Text("3 seconds").tag(3.0)
+            }
+            .pickerStyle(.segmented)
+            .disabled(!environment.settings.agentHandoffEnabled)
+        }
+        Section("Running agents") {
+            Text("Agents work in the bottom-right corner while you keep dictating, up to three at a time. Hover the corner to see their steps and approve anything that needs you; Y and N answer only while it’s open.")
+                .font(.caption).foregroundStyle(.secondary)
+            if ClaudeCLIFormatter.resolveExecutable(explicitPath: environment.settings.formatterClaudePath) == nil {
+                Label("Can’t find the `claude` command, so no agent can start. Install Claude Code, or set its path under Formatting.",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    @ViewBuilder private var dictionaryPane: some View {
+        Section {
+            Toggle("Learn terms from corrections", isOn: bind(\.dictionaryLearningEnabled))
+            Text("When the formatter fixes the same name or acronym a few times, it becomes a dictionary entry, so the fix happens instantly next time.")
+                .font(.caption).foregroundStyle(.secondary)
+
+            if environment.settings.dictionaryLearningEnabled {
+                Toggle("Add new spellings without asking", isOn: bind(\.dictionaryLearningAutoAccept))
+                // The honest version of what this trades away. Capitalisation is
+                // visible when it's wrong; a swapped word reads as correct to the
+                // person who meant to say it.
+                Text(environment.settings.dictionaryLearningAutoAccept
+                     ? "Words that change spelling, like “gee are dee bee” → “GRDB”, are added on their own. A wrong one keeps replacing that word until you delete it."
+                     : "Capitalisation fixes are added on their own. Anything that changes a word’s spelling waits for you in the Dictionary window.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if !environment.learnedSuggestions.isEmpty {
+                    Text("^[\(environment.learnedSuggestions.count) suggestion](inflect: true) waiting in the Dictionary window.")
+                        .font(.caption)
+                }
+            }
+        }
+        if environment.settings.dictionaryLearningEnabled {
+            Section {
+                Button("Forget everything learned", role: .destructive) {
+                    environment.forgetLearnedTerms()
+                }
+                .help("Removes learned entries and starts counting from scratch. Entries you added yourself are kept.")
+            }
+        }
     }
 
     /// Reading answers aloud.
@@ -106,9 +224,9 @@ struct SettingsView: View {
     /// dictation, and someone who switched this on in an open-plan office to find that
     /// out would not switch it on again.
     @ViewBuilder private var speechSection: some View {
-        Section("Speech") {
+        Section {
             Toggle("Read answers out loud", isOn: bind(\.speechEnabled))
-            Text("Talk answers are spoken when they arrive. Dictation is never spoken, and neither is anything sent to Claude Code — this only covers replies you'd otherwise read in the answer panel. esc stops it.")
+            Text("Answers to what you circle, and agents’ results, are spoken when they arrive. Dictation is never read back. esc stops it.")
                 .font(.caption).foregroundStyle(.secondary)
 
             if environment.settings.speechEnabled {
@@ -190,29 +308,6 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-    }
-
-    /// Handoff settings. The session is found by walking up from a running `claude`
-    /// process, so the normal case needs no configuration — the bundle id is the
-    /// escape hatch for when the wrong session wins.
-    @ViewBuilder private var claudeCodeFields: some View {
-        Toggle("Press Return to send it", isOn: bind(\.claudeCodeSubmitOnPaste))
-        Text(environment.settings.claudeCodeSubmitOnPaste
-             ? "Your words are submitted as soon as they land, so Claude Code starts working without you touching the keyboard. Turn this off to leave them in the composer to read first."
-             : "Your words are typed in and left there — you press Return yourself.")
-            .font(.caption).foregroundStyle(.secondary)
-
-        if let app = ClaudeCodeHandoff.hostApplication(preferredBundleID: environment.settings.claudeCodeAppBundleID) {
-            Label("Found a session in \(app.localizedName ?? app.bundleIdentifier ?? "an app").",
-                  systemImage: "checkmark.seal")
-                .font(.caption).foregroundStyle(.secondary)
-        } else {
-            Label("No running Claude Code session found. Start one, or name the app below. Until then ⌃⌥ leaves your words on the clipboard and says so.",
-                  systemImage: "exclamationmark.triangle")
-                .font(.caption).foregroundStyle(.orange)
-        }
-        TextField("App bundle id (blank = find it automatically)", text: bind(\.claudeCodeAppBundleID))
-            .textFieldStyle(.roundedBorder)
     }
 
     /// The one formatter that uploads dictation. The warning is deliberately blunt
@@ -298,22 +393,6 @@ struct SettingsView: View {
         return "Signed in with gcloud (project \(project))."
     }
 
-    /// Vision is the one setting here that changes what leaves the machine, so the
-    /// caption says so plainly rather than burying it.
-    private var visionCaption: String {
-        if !environment.settings.talkVisionEnabled {
-            return "Off: only your spoken question and any selected text are sent."
-        }
-        let provider = environment.settings.talkProvider
-        let destination = provider.isCloud
-            ? "uploaded to \(provider.destinationPhrase)"
-            : "sent to \(provider.destinationPhrase)"
-        let staging = provider == .claudeCode
-            ? " It's written to a scratch folder on disk first, and deleted once the answer arrives."
-            : ""
-        return "An image of your whole screen — every window on it, not just the one you're in — is \(destination) with each new question.\(staging) Requires the Screen Recording permission."
-    }
-
     @ViewBuilder private var localServerFields: some View {
         TextField("Server URL", text: bind(\.localServerURL))
             .textFieldStyle(.roundedBorder)
@@ -371,5 +450,22 @@ struct SettingsView: View {
             get: { environment.settings[keyPath: keyPath] },
             set: { environment.updateSetting(keyPath, $0) }
         )
+    }
+}
+
+/// The chord, drawn as the keys it is.
+struct ShortcutKeys: View {
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(["left ⌃", "left ⌥"], id: \.self) { key in
+                Text(key)
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 24)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.quaternary))
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Left Control and left Option")
     }
 }

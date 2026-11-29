@@ -97,6 +97,18 @@ struct AgentModelRouterTests {
                 == AgentModelRouter.escalateTool)
     }
 
+    /// Measured from a real run: behind the proxy, Claude Code calls
+    /// `mcp__gaithano__mcp__macos__click_coordinate`. Read as anything else, every
+    /// step in the dock said "refused" while the clicks went through.
+    @Test("A call through the proxy reads as its real server and tool")
+    func proxiedName() {
+        let parsed = ClaudeCodeStreamParser.mcpName("mcp__gaithano__mcp__macos__click_coordinate")
+        #expect(parsed?.0 == .macos)
+        #expect(parsed?.1 == "click_coordinate")
+        #expect(ClaudeCodeStreamParser.mcpName("mcp__gaithano__mcp__nowhere__x") == nil)
+        #expect(ClaudeCodeStreamParser.mcpName("mcp__gaithano__Bash") == nil)
+    }
+
     /// Both acknowledgements have a job: stop, so two models don't act on one screen;
     /// or carry on, so the model doesn't wait for a handover that can't happen.
     @Test("The acknowledgement tells the model what to do next")

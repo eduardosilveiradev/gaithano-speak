@@ -61,13 +61,18 @@ public struct TalkContext: Equatable, Sendable {
     /// JPEG of the focused window, already downscaled. Nil when vision is off,
     /// permission is missing, or capture failed — every path degrades to text-only.
     public var screenshotJPEG: Data?
+    /// The screenshot is a region the user circled, not the whole display — so "this"
+    /// in the question means what is in it.
+    public var isCircledRegion: Bool
 
     public init(selectedText: String? = nil,
                 frontmostAppName: String? = nil,
-                screenshotJPEG: Data? = nil) {
+                screenshotJPEG: Data? = nil,
+                isCircledRegion: Bool = false) {
         self.selectedText = selectedText
         self.frontmostAppName = frontmostAppName
         self.screenshotJPEG = screenshotJPEG
+        self.isCircledRegion = isCircledRegion
     }
 
     public static let none = TalkContext()

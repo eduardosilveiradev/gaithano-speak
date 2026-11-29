@@ -63,15 +63,56 @@ struct AnthropicAPIFormatter {
         }
     }
 
-    func format(_ raw: String, hints: FormattingHints, model alias: String, apiKey: String) async throws -> FormattedResult {
+    /// What the model did with the utterance.
+    enum Reply {
+        case text(FormattedResult)
+        /// It called `start_agent_mode`. Nothing it wrote is used — the agent is given
+        /// the user's transcript, not the model's account of it.
+        case agentHandoff
+    }
+
+    /// The tool as the Messages API takes it. Its wording lives in `AgentHandoff`.
+    static var handoffTool: [String: Any] { [
+        "name": AgentHandoff.toolName,
+        "description": AgentHandoff.toolDescription,
+        "input_schema": [
+            "type": "object",
+            "properties": ["reason": ["type": "string", "description": "A few words on why this is a task, not text."]],
+            "required": ["reason"],
+        ],
+    ] }
+
+    static var typeTool: [String: Any] { [
+        "name": AgentHandoff.typeToolName,
+        "description": AgentHandoff.typeToolDescription,
+        "input_schema": [
+            "type": "object",
+            "properties": ["text": ["type": "string", "description": "The cleaned text, exactly as it should be typed."]],
+            "required": ["text"],
+        ],
+    ] }
+
+    func format(_ raw: String, hints: FormattingHints, model alias: String, apiKey: String,
+                offerHandoff: Bool = false) async throws -> Reply {
         let model = Self.modelID(for: alias)
+        // Forcing a tool call is incompatible with extended thinking, so it is only
+        // done where thinking is off (Haiku). Elsewhere the handoff is offered alone and
+        // the prompt's "never mention the tool" line is the only guard.
+        let thinking = Self.thinkingFields(for: model)
+        let forced = offerHandoff && (thinking["thinking"] as? [String: String])?["type"] == "disabled"
         var body: [String: Any] = [
             "model": model,
             "max_tokens": 4096,
-            "system": PromptBuilder.instructions,
+            "system": offerHandoff ? AgentHandoff.instructions(forced: forced) : PromptBuilder.instructions,
             "messages": [["role": "user", "content": PromptBuilder.prompt(for: raw, hints: hints)]],
         ]
-        body.merge(Self.thinkingFields(for: model)) { $1 }
+        if forced {
+            body["tools"] = [Self.handoffTool, Self.typeTool]
+            body["tool_choice"] = ["type": "any"]
+        } else if offerHandoff {
+            body["tools"] = [Self.handoffTool]
+        }
+        body.merge(thinking) { $1 }
 
         var request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
         request.httpMethod = "POST"
@@ -99,10 +140,18 @@ struct AnthropicAPIFormatter {
         guard message.stop_reason != "refusal" else {
             throw FormattingError.underlying("Anthropic API refused")
         }
-        let text = message.content
+        // Checked by name, not by `stop_reason` alone: the tool is the only one offered,
+        // but a call to anything else is a malformed reply, never a handoff.
+        if offerHandoff, message.content.contains(where: { $0.type == "tool_use" && $0.name == AgentHandoff.toolName }) {
+            return .agentHandoff
+        }
+        // A forced reply carries the dictation in `type_text`'s argument, and any prose
+        // around it is the model talking to itself: dropped, never typed.
+        let typed = message.content.first { $0.type == "tool_use" && $0.name == AgentHandoff.typeToolName }
+        let text = (forced ? (typed?.input?.text ?? "") : message.content
             .filter { $0.type == "text" }
             .compactMap(\.text)
-            .joined()
+            .joined())
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw FormattingError.underlying("empty result") }
         // Same backstop as the CLI: 3× the input means the model broke character.
@@ -110,11 +159,14 @@ struct AnthropicAPIFormatter {
             Log.format.error("Anthropic API returned \(text.count, privacy: .public) chars for \(raw.count, privacy: .public), discarding")
             throw FormattingError.underlying("implausible formatter output")
         }
-        return FormattedResult(text: text, formatter: .claude)
+        return .text(FormattedResult(text: text, formatter: .claude))
     }
 
     private struct Message: Decodable {
-        struct Block: Decodable { let type: String; let text: String? }
+        struct Block: Decodable {
+            struct Input: Decodable { let text: String? }
+            let type: String; let text: String?; let name: String?; let input: Input?
+        }
         let content: [Block]
         let stop_reason: String?
     }

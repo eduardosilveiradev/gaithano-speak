@@ -20,11 +20,6 @@ final class AudioRecorder: @unchecked Sendable {
     /// A stream of 0...1 RMS levels for the waveform. Recreated per recording.
     private(set) var levels: AsyncStream<Float> = AsyncStream { _ in }
 
-    private var chunkContinuation: AsyncStream<[Float]>.Continuation?
-    /// A stream of 16 kHz mono Float32 sample chunks as they're captured — feeds
-    /// the live streaming-preview transcriber. Recreated per recording.
-    private(set) var sampleChunks: AsyncStream<[Float]> = AsyncStream { _ in }
-
     // MARK: - Permission
 
     static func microphoneAuthorized() -> Bool {
@@ -58,9 +53,6 @@ final class AudioRecorder: @unchecked Sendable {
         levels = AsyncStream { continuation in
             self.levelContinuation = continuation
         }
-        sampleChunks = AsyncStream { continuation in
-            self.chunkContinuation = continuation
-        }
 
         let input = engine.inputNode
         let inputFormat = input.inputFormat(forBus: 0)
@@ -87,7 +79,6 @@ final class AudioRecorder: @unchecked Sendable {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         levelContinuation?.finish()
-        chunkContinuation?.finish()
         lock.lock()
         isRunning = false
         let captured = samples
@@ -137,9 +128,6 @@ final class AudioRecorder: @unchecked Sendable {
         lock.lock()
         samples.append(contentsOf: chunk)
         lock.unlock()
-
-        // Hand the freshly converted chunk to the live streaming preview.
-        chunkContinuation?.yield(chunk)
 
         // RMS → normalized level for the waveform.
         var sum: Float = 0

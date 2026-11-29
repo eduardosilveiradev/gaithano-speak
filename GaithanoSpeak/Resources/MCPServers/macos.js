@@ -130,6 +130,25 @@ async function displayAt(index) {
   return { display: found, count: all.length };
 }
 
+/// The longest edge any screenshot is sent at. Above it, a layer between this server
+/// and the model (Claude Code at 2000px, the API below that for some models) shrinks
+/// the image again without saying so, and every position the model reads off it is
+/// then in a space this file doesn't know about: a 3440-point display arrived as a
+/// 2000px picture and the clicks landed 1.7x off. At or under this size, nothing
+/// downstream resizes it, so the image the model sees is the image this file made.
+/// `AgentFleet.imageScale` mirrors this formula to place the agent's cursor.
+const MAX_IMAGE_EDGE = 1568;
+
+/// Points per image pixel for a display, and the image size that goes with it.
+function imageGeometry(screen) {
+  const factor = Math.min(1, MAX_IMAGE_EDGE / Math.max(screen.width, screen.height));
+  return {
+    factor,
+    width: Math.round(screen.width * factor),
+    height: Math.round(screen.height * factor),
+  };
+}
+
 /// A PNG's pixel dimensions, straight out of the IHDR header.
 ///
 /// Read rather than assumed so a capture that came back as the wrong display is an
@@ -232,12 +251,12 @@ const tools = [
             `Refusing it rather than returning a picture of the wrong screen.`);
         }
 
-        // Downscaled so one pixel is one point. The alternative — returning a Retina
-        // image and a scale factor for the model to divide by — is arithmetic on the
-        // path to a click, and arithmetic that goes wrong lands the pointer on another
-        // monitor rather than failing.
-        if (screen.scale !== 1) {
-          await run("sips", ["-z", String(screen.height), String(screen.width), path, "--out", path], 20000);
+        // Sized here, to the one size nothing downstream will change — see
+        // MAX_IMAGE_EDGE. Positions read off this image are what click_coordinate
+        // takes; it converts them back to points, so the model never does arithmetic.
+        const shot = imageGeometry(screen);
+        if (!size || size.width !== shot.width || size.height !== shot.height) {
+          await run("sips", ["-z", String(shot.height), String(shot.width), path, "--out", path], 20000);
           buffer = await readFile(path);
         }
 
@@ -246,10 +265,9 @@ const tools = [
           type: "text",
           text:
             `Display ${screen.index} of ${count}${screen.isMain ? " (main)" : ""}, ` +
-            `${screen.width}x${screen.height} points, shown at 1 pixel per point. ` +
-            `Read positions straight off this image and pass them to click_coordinate ` +
-            `with display: ${screen.index} — they are relative to this image's top-left, ` +
-            `not to the whole desktop.`,
+            `shown as a ${shot.width}x${shot.height} image. Read positions straight off ` +
+            `this image and pass them to click_coordinate with display: ${screen.index} — ` +
+            `they are pixels in this image, from its top-left, not desktop coordinates.`,
         });
         return result;
       } finally {
@@ -395,14 +413,15 @@ end run`, [application, label]);
   {
     name: "click_coordinate",
     description:
-      "Click a position on a display, measured in points from the top-left of that " +
-      "display's own screenshot — not the whole desktop. Pass the same `display` you " +
-      "captured. Use only when the target has no accessible name; prefer click_element.",
+      "Click a position on a display: pixels in that display's capture_screen image, " +
+      "from its top-left — not the whole desktop. Pass the same `display` you captured. " +
+      "This is a real mouse click, so it works on web pages, menus and anything else " +
+      "a person could click.",
     inputSchema: {
       type: "object",
       properties: {
-        x: { type: "number", description: "X position in points, from the left edge of this display." },
-        y: { type: "number", description: "Y position in points, from the top edge of this display." },
+        x: { type: "number", description: "X pixel in this display's screenshot, from its left edge." },
+        y: { type: "number", description: "Y pixel in this display's screenshot, from its top edge." },
         display: {
           type: "number",
           description: "Which display the position is on, 1 being the main one. Defaults to 1.",
@@ -419,21 +438,37 @@ end run`, [application, label]);
       // model is working from a different picture than it thinks, and clamping would
       // turn that into a click somewhere plausible — which is how a misplaced click
       // becomes invisible instead of reported.
-      if (px < 0 || py < 0 || px >= screen.width || py >= screen.height) {
+      const shot = imageGeometry(screen);
+      if (px < 0 || py < 0 || px >= shot.width || py >= shot.height) {
         throw new Error(
-          `(${px}, ${py}) is outside display ${screen.index}, which is ` +
-          `${screen.width}x${screen.height} points. Coordinates are measured from that ` +
-          `display's top-left corner, not the whole desktop. Capture the display you ` +
-          `mean and read the position off that image.`);
+          `(${px}, ${py}) is outside display ${screen.index}'s screenshot, which is ` +
+          `${shot.width}x${shot.height}. Positions are pixels in that image, from its ` +
+          `top-left corner, not the whole desktop. Capture the display you mean and ` +
+          `read the position off that image.`);
       }
 
-      // Into the global plane only here, at the last moment, where the origin that
-      // makes it meaningful is right next to it.
-      const globalX = screen.origin.x + px;
-      const globalY = screen.origin.y + py;
-      await osa(`on run argv
-  tell application "System Events" to click at {(item 1 of argv) as number, (item 2 of argv) as number}
-end run`, [globalX, globalY]);
+      // Image pixels to points, then into the global plane — only here, at the last
+      // moment, where the origin that makes it meaningful is right next to it.
+      const globalX = screen.origin.x + px / shot.factor;
+      const globalY = screen.origin.y + py / shot.factor;
+
+      // A real click: move, press, release, posted as mouse events. `System Events
+      // click at` looked equivalent and isn't — it presses whatever accessibility
+      // element is at that point, which in a web or Electron menu is the menu's
+      // container: the menu closed and nothing was chosen, twice, in a live run.
+      // The user's pointer goes back where it was; the agent's own cursor is drawn
+      // by the app, so they can see where it clicked.
+      await run("osascript", ["-l", "JavaScript", "-e", `ObjC.import("CoreGraphics");
+function run(argv) {
+  const at = {x: Number(argv[0]), y: Number(argv[1])};
+  const home = $.CGEventGetLocation($.CGEventCreate(null));
+  const post = (type) => $.CGEventPost($.kCGHIDEventTap,
+    $.CGEventCreateMouseEvent(null, type, at, $.kCGMouseButtonLeft));
+  post($.kCGEventMouseMoved); delay(0.04);
+  post($.kCGEventLeftMouseDown); delay(0.05);
+  post($.kCGEventLeftMouseUp); delay(0.05);
+  $.CGWarpMouseCursorPosition({x: home.x, y: home.y});
+}`, String(globalX), String(globalY)], 10000);
       return text(`Clicked (${px}, ${py}) on display ${screen.index}`);
     },
   },

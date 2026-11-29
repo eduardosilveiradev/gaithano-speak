@@ -11,28 +11,28 @@ final class RecordingCoordinator {
     // Observable surface for the overlay + menu bar.
     private(set) var state: DictationState = .idle
     private(set) var audioLevel: Float = 0
-    /// Live "ghost text" from the streaming preview model, shown in the overlay's
-    /// transcription bubble while the user is still speaking. Empty when idle or
-    /// when the preview model isn't available.
-    private(set) var livePartial: String = ""
-    /// The Talk answer as it streams in, shown in the answer panel. Mirrors the
-    /// `livePartial` pattern deliberately: streaming deltas must NOT go through the
-    /// reducer — they'd flood it and make its transitions non-deterministic.
+    /// The Talk answer as it streams in, shown in the answer panel. Streaming deltas
+    /// deliberately do NOT go through the reducer — they'd flood it and make its
+    /// transitions non-deterministic.
     private(set) var answerText: String = ""
     /// Which mode the current (or just-finished) utterance is in, for the overlay.
     private(set) var mode: UtteranceMode = .dictate
-    /// Everything the Agent Mode panel draws. Nil when no run has happened yet, which
-    /// is also what takes the panel off screen — see `AgentPanelController`.
-    ///
-    /// Folded from `AgentEvent`s and never mutated field-by-field: `AgentTranscript.apply`
-    /// is where the invariants live (escalation only climbs, allow-all dies with the
-    /// run, an interrupted step stays interrupted), and reaching around it is how those
-    /// stop being true.
-    private(set) var agentTranscript: AgentTranscript?
     /// Whether the overlay should draw the answer panel. Mirrors the reducer's
     /// `hasAnswer` rather than `state.showsAnswerPanel`, because during a follow-up
     /// the state is `.recording` while the panel must stay on screen.
     private(set) var showsAnswerPanel = false
+    /// The lasso being drawn, in global CoreGraphics coordinates, for the overlay.
+    private(set) var lassoPoints: [CGPoint] = []
+    /// Where the drawn lasso is in its life: being drawn, settled into a highlight while
+    /// the question is answered, or fading once the answer (or a handoff) has it.
+    private(set) var lassoPhase: LassoPhase = .none
+    /// The question the answer panel is answering, for its header.
+    private(set) var question = ""
+    /// When the handoff window opened, so the card can draw its countdown.
+    private(set) var handoffStartedAt: Date?
+    /// The request waiting out the handoff window.
+    var handoffTask: String? { machine.handoffTask }
+    enum LassoPhase: Equatable { case none, drawing, settled, fading }
     /// Earlier turns in this Talk thread, shown beneath the current answer so a
     /// follow-up has visible context. Snapshotted when a question starts rather than
     /// read from `talkThread` live — the thread gains the new answer on completion,
@@ -52,7 +52,6 @@ final class RecordingCoordinator {
     private let deterministic = DeterministicCleanup()
     private let inserter = SmartInserter()
     private let media = MediaPlaybackController()
-    private let streaming = StreamingTranscriber()
     private let database: AppDatabase
     private let hotkeyMonitor: HotkeyMonitor
     private let timings = DictationTimings()
@@ -60,20 +59,23 @@ final class RecordingCoordinator {
     private let claudeFormatter = ClaudeCLIFormatter()
     private let handoff = ClaudeCodeHandoff()
     private let localTalk = LocalServerTalkProvider()
-    private let agentRuntime = ClaudeAgentRuntime()
     let agentScratch = AgentScratchStore()
-    private let agentScreenshots: ScreenshotService
-    /// Built lazily on the first agent run: it launches three MCP subprocesses, and the
-    /// overwhelming majority of this app's use never asks for an agent.
-    private var agentProxy: MCPApprovalProxy?
-    private var agentEventTask: Task<Void, Never>?
-    /// The continuation the MCP proxy is suspended on while an approval is on screen.
-    /// Exactly one can exist — the proxy holds the tool call until it resumes, so a
-    /// second prompt cannot appear behind the first.
-    private var pendingApproval: CheckedContinuation<ApprovalDecision, Never>?
-    /// Identifies the current agent request to the proxy, which keys the "allow all"
-    /// grant by it. A grant whose id doesn't match the active run is not in force.
-    private var agentRunID: String?
+    /// Every agent run. Separate from the reducer on purpose: dictation never waits on
+    /// a run, so the hotkey is free the moment one starts.
+    let agents: AgentFleet
+    /// Which app was frontmost when the current utterance began. If an agent has moved
+    /// focus by the time the text is ready, typing would land in the agent's window.
+    private var captureFrontmostPID: pid_t?
+    /// Where the user was when they spoke, for an agent's prompt: "this" and "the
+    /// model" mean something in that window, not whichever one an agent finds first.
+    private var capturePlace: String?
+    /// Shift was pressed during this hold: the words go to an agent, not the model.
+    private(set) var agentKeyed = false
+    /// The circled region of a question that became a handoff, for the agent to see.
+    private var handoffRegion: Data?
+    private var lassoFadeTask: Task<Void, Never>?
+    /// A circle was drawn for this question and no picture came of it.
+    private var circleMissedPicture = false
 
     var settings: AppSettings
     private var dictionary = PersonalDictionary()
@@ -96,7 +98,7 @@ final class RecordingCoordinator {
     // Talk state. The thread survives across questions while the answer panel is
     // open, so follow-ups have history; `.endTalkThread` clears it.
     private var talkThread: [TalkTurn] = []
-    private var talkContext: TalkContext = .none
+    private(set) var talkContext: TalkContext = .none
     private var contextTask: Task<Void, Never>?
     private var answerTask: Task<Void, Never>?
 
@@ -115,7 +117,7 @@ final class RecordingCoordinator {
     private var noticeTask: Task<Void, Never>?
     private var workTask: Task<Void, Never>?
     private var levelTask: Task<Void, Never>?
-    private var streamTask: Task<Void, Never>?
+    private var handoffDelayTask: Task<Void, Never>?
 
     /// Called after every state change so the UI can react.
     var onStateChange: ((DictationState) -> Void)?
@@ -165,39 +167,49 @@ final class RecordingCoordinator {
         self.database = database
         self.hotkeyMonitor = hotkeyMonitor
         self.settings = settings
-        self.agentScreenshots = ScreenshotService(scratch: agentScratch)
+        self.agents = AgentFleet(scratch: agentScratch)
         recorder.prewarm()
+        agents.settings = { [unowned self] in self.settings }
+        agents.speak = { [weak self] text in self?.speakAgentAnswer(text) }
     }
 
     // MARK: - External inputs
 
     func handleHotkey(_ event: HotkeyEvent) {
         switch event {
-        case .chordDown(.dictation): send(.optionDown)
-        case .chordDown(.agent): send(.agentDown)
-        // Which chord came up doesn't matter: only one can be held at a time, and
-        // releasing it always means "I'm done speaking".
+        case .chordDown: send(.optionDown)
         case .chordUp: send(.optionUp)
         case .otherKeyWhileOptionHeld: send(.otherKeyWhileOptionHeld)
         case .escPressed:
-            // Escape belongs to the agent run while its panel is up. The run may be
-            // parked at an approval with the mic long since closed — a state the
-            // dictation reducer knows nothing about. First press stops the run, second
-            // takes the panel down.
-            if let transcript = agentTranscript {
-                if transcript.phase.isActive {
-                    cancelAgentRun()
-                } else {
-                    endAgentConversation()
-                    send(.escPressed)
-                }
-                return
-            }
+            // Esc belongs to dictation, the handoff card and the answer panel. It never
+            // stops an agent: those run in the corner, out of the way, and are stopped
+            // from there.
             send(.escPressed)
         case .copyAnswer:
+            // The handoff card borrows the panel's keys for esc and ⌘↩ only; ⌘C there
+            // would copy a stale answer over the user's clipboard.
+            guard state != .processing(.handingOff) else { return }
             SmartInserter.copyToClipboard(answerText)
+        case let .lassoBegan(point):
+            lassoFadeTask?.cancel()
+            lassoPoints = [point]
+            lassoPhase = .drawing
+        case let .lassoMoved(point):
+            // Every event would be thousands of points on a long stroke; a point and a
+            // half apart is finer than the stroke is wide.
+            if let last = lassoPoints.last, hypot(point.x - last.x, point.y - last.y) < 1.5 { return }
+            lassoPoints.append(point)
+        case .agentKeyPressed:
+            if state.isRecording && settings.agentHandoffEnabled { agentKeyed = true }
+        case let .lassoEnded(point):
+            lassoPoints.append(point)
+            finishLasso()
         case .insertAnswer:
-            insertAnswerAtCursor()
+            if state == .processing(.handingOff) {
+                send(.typeInsteadRequested)
+            } else {
+                insertAnswerAtCursor()
+            }
         }
     }
 
@@ -213,35 +225,31 @@ final class RecordingCoordinator {
         dictionary = (try? database.personalDictionary()) ?? PersonalDictionary()
     }
 
-    /// Kick off the (best-effort) download/load of the streaming preview model.
-    /// Safe to call repeatedly; failures leave the live bubble silently disabled.
-    func prepareLivePreview() {
-        Task { await streaming.prepare() }
-    }
-
     // MARK: - Reducer driver
 
     private func send(_ event: DictationEvent) {
         let effects = machine.handle(event)
         mode = machine.mode
-        // The reducer's `hasAnswer` is what keeps ⌘C / ⌘⏎ / Esc pointed at the answer
-        // rather than at the app underneath, and an agent run needs all of that. What it
-        // must not do is raise the *Talk* panel on top of the agent's own.
-        showsAnswerPanel = machine.hasAnswer && machine.mode != .agent
+        showsAnswerPanel = machine.hasAnswer
         let newState = machine.state
         if newState != state {
             let wasCommitted = state.isCommitted
             state = newState
             hotkeyMonitor.setActive(newState.isRecording || newState.isProcessing)
-            // While an answer is up, ⌘C / ⌘⏎ / Esc belong to the panel, not to
-            // whatever app is underneath.
-            hotkeyMonitor.setAnswerPanelPresented(machine.hasAnswer)
+            hotkeyMonitor.setLassoArmed(newState.isRecording && settings.lassoEnabled,
+                                        handsFree: newState == .recording(.locked, minHoldPassed: true))
+            // The circle has done its job once nothing is listening or thinking about it.
+            if !newState.isRecording && newState != .processing(.transcribing)
+                && newState != .processing(.answering) {
+                fadeLasso()
+            }
+            // While an answer is up — or the handoff card, whose esc and ⌘↩ are its
+            // whole interface — those keys belong to it, not to the app underneath.
+            hotkeyMonitor.setAnswerPanelPresented(machine.hasAnswer || newState == .processing(.handingOff))
             updateMediaPlayback(wasCommitted: wasCommitted, isCommitted: newState.isCommitted)
-            // Once we leave the active window (idle/notice/blocked), drop the live
-            // preview text so a stale transcript doesn't linger in the bubble, and
-            // tear down the output-level tap until the next dictation.
+            // Once we leave the active window (idle/notice/blocked), tear down the
+            // output-level tap until the next dictation.
             if !newState.isRecording && !newState.isProcessing {
-                livePartial = ""
                 media.endMonitoring()
             }
             onStateChange?(newState)
@@ -288,6 +296,16 @@ final class RecordingCoordinator {
             media.resumeIfPaused()
             currentRaw = raw
             format(raw)
+        case let .formatWithoutModel(raw):
+            currentRaw = raw
+            format(raw, allowModel: false)
+        case .scheduleHandoffDelay:
+            handoffStartedAt = Date()
+            handoffDelayTask = delay(max(0, settings.agentHandoffDelay)) { [weak self] in
+                self?.send(.handoffDelayElapsed)
+            }
+        case .cancelHandoffDelay:
+            handoffDelayTask?.cancel(); handoffDelayTask = nil
         case let .insert(text, viaClipboard):
             currentFinal = text
             insert(text, viaClipboard: viaClipboard)
@@ -313,14 +331,20 @@ final class RecordingCoordinator {
             // The `.answering` → `.answerPresented` transition resumes it instead, so
             // the window covers the whole ask and still can't outlive it.
             currentRaw = question
+            self.question = question
             answer(question)
         case let .runAgent(task):
-            // Give the music back now rather than at `.answerReady`: an agent run is
-            // many steps long and possibly parked on an approval, and holding the
-            // pause across all of that would leave the user in silence for minutes.
+            // An agent run is many steps long and possibly parked on an approval;
+            // holding the pause across all of that would leave the user in silence.
             media.resumeIfPaused()
-            currentRaw = task
-            runAgent(task)
+            // The cap was checked before the handoff was accepted, so this only fails
+            // if something else filled the last slot inside the window.
+            let region = handoffRegion
+            handoffRegion = nil
+            if !agents.start(task: task, region: region, place: capturePlace) {
+                SmartInserter.copyToClipboard(task)
+                Log.agent.error("Agent cap reached inside the handoff window; request copied to the clipboard")
+            }
         case let .handOffToClaudeCode(text):
             // Nothing of ours is thinking, so give the music back at the same moment
             // dictation does.
@@ -344,6 +368,7 @@ final class RecordingCoordinator {
             talkHistory = []
             talkContext = .none
             contextTask?.cancel(); contextTask = nil
+            circleMissedPicture = false
         }
     }
 
@@ -354,11 +379,13 @@ final class RecordingCoordinator {
         pendingSamples = []
         currentRaw = ""; currentFinal = ""
         pendingLearning = nil
-        livePartial = ""
         // Pre-fill the waveform buffer so it spans the pill immediately instead of
         // visibly "filling up" like a progress bar.
         levelHistory = Array(repeating: 0, count: waveformBarCount)
         recordingStartedAt = Date()
+        captureFrontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        agentKeyed = false
+        capturePlace = AccessibilityContext.frontmostPlace()
         // Warm the formatting model NOW, while the user is still speaking, so the
         // on-device LLM is hot (sub-second) by the time we have a transcript instead
         // of paying its ~5–9s cold start after.
@@ -394,32 +421,7 @@ final class RecordingCoordinator {
             }
             self?.audioLevel = 0
         }
-        startLivePreview()
         maxDurationTask = delay(timings.maxDuration) { [weak self] in self?.send(.maxDurationReached) }
-    }
-
-    /// Feed the recorder's live chunks into the streaming preview model and mirror
-    /// its partial transcripts into `livePartial`. The chunk stream finishes when
-    /// `recorder.stop()` is called, which ends the loop and flushes the session.
-    private func startLivePreview() {
-        let chunks = recorder.sampleChunks
-        streamTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.streaming.begin { [weak self] partial in
-                Task { @MainActor in self?.setLivePartial(partial) }
-            }
-            for await chunk in chunks {
-                await self.streaming.append(chunk)
-            }
-            await self.streaming.end()
-        }
-    }
-
-    /// Only surface preview text while this utterance is still active; late
-    /// callbacks arriving after we've gone idle are dropped.
-    private func setLivePartial(_ text: String) {
-        guard state.isRecording || state.isProcessing else { return }
-        livePartial = text
     }
 
     private func stopCapture(discard: Bool) {
@@ -455,7 +457,7 @@ final class RecordingCoordinator {
         }
     }
 
-    private func format(_ raw: String) {
+    private func format(_ raw: String, allowModel: Bool = true) {
         // Read the text around the cursor so the model can merge cleanly.
         let context = AccessibilityContext.focusedTextContext()
         let hints = FormattingHints(vocabulary: dictionary.vocabularyHints,
@@ -480,6 +482,23 @@ final class RecordingCoordinator {
             var text = dictionary.apply(raw)
             var used: FormatterID = .deterministic
 
+            // Asked for an agent outright — Shift during the hold, or "agent, …" — so
+            // no model decides. Works with any formatter: the run is the `claude` CLI.
+            if allowModel && settings.agentHandoffEnabled,
+               let task = self.agentKeyed ? (AgentHandoff.spokenRequest(in: text) ?? text)
+                                          : AgentHandoff.spokenRequest(in: text) {
+                if Task.isCancelled { return }
+                self.currentRaw = task
+                if ClaudeCLIFormatter.resolveExecutable(explicitPath: settings.formatterClaudePath) == nil {
+                    self.send(.agentUnavailable("Agents need the claude command, so it's on your clipboard"))
+                } else if !self.agents.canStart {
+                    self.send(.agentUnavailable("Three agents are already running, so it's on your clipboard"))
+                } else {
+                    self.send(.agentRequested(task))
+                }
+                return
+            }
+
             // The Apple on-device model, a local OpenAI-compatible server (LM Studio /
             // Ollama), and Haiku via the `claude` CLI are all "model" formatters that
             // go through the same gate.
@@ -487,7 +506,8 @@ final class RecordingCoordinator {
                 || settings.preferredFormatter == .localServer
                 || settings.preferredFormatter == .claude
 
-            if settings.formattingEnabled
+            if allowModel
+                && settings.formattingEnabled
                 && usesModel
                 && PromptBuilder.shouldUseModel(for: text, hasSurroundingText: hasSurroundingText)
                 && text.count <= PromptBuilder.maxCharsForModel {
@@ -499,8 +519,35 @@ final class RecordingCoordinator {
                         result = try await localServer.format(text, hints: hints, config: config)
                     } else if settings.preferredFormatter == .claude,
                               let apiKey = AnthropicAPIFormatter.apiKey() {
-                        result = try await AnthropicAPIFormatter().format(
-                            text, hints: hints, model: settings.formatterClaudeModel, apiKey: apiKey)
+                        // The model decides everywhere except mid-text: continuing a
+                        // note that ends "Can you", Haiku still handed off "turn off the
+                        // living room lights…". In an empty chat composer it is unreliable
+                        // (12 of 16 wrong, measured) — which is what Shift and "agent, …"
+                        // are for; the user chose to keep the model's guess alongside them.
+                        // Without the `claude` binary a handoff would lose the words to a
+                        // run that fails at launch.
+                        let offerHandoff = settings.agentHandoffEnabled
+                            && !hasSurroundingText
+                            && ClaudeCLIFormatter.resolveExecutable(explicitPath: settings.formatterClaudePath) != nil
+                        let reply = try await AnthropicAPIFormatter().format(
+                            text, hints: hints, model: settings.formatterClaudeModel, apiKey: apiKey,
+                            offerHandoff: offerHandoff)
+                        switch reply {
+                        case let .text(formatted):
+                            result = formatted
+                        case .agentHandoff:
+                            // The user's words after the dictionary pass, untouched by the
+                            // model — that is what the agent is given. Nothing is learned:
+                            // there is no "written" half to compare against.
+                            if Task.isCancelled { return }
+                            if self.agents.canStart {
+                                self.send(.agentRequested(text))
+                            } else {
+                                self.currentRaw = text
+                                self.send(.agentUnavailable("Three agents are already running, so it's on your clipboard"))
+                            }
+                            return
+                        }
                     } else if settings.preferredFormatter == .claude {
                         let config = ClaudeCLIFormatter.Config(
                             model: settings.formatterClaudeModel,
@@ -553,6 +600,14 @@ final class RecordingCoordinator {
     }
 
     private func insert(_ text: String, viaClipboard: Bool) {
+        // An agent moved focus while the user was speaking: the frontmost app is now
+        // whatever the agent opened, and typing would put the user's words in it.
+        if !viaClipboard, agents.drivesScreen,
+           let before = captureFrontmostPID,
+           NSWorkspace.shared.frontmostApplication?.processIdentifier != before {
+            send(.insertRerouted)
+            return
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -611,21 +666,41 @@ final class RecordingCoordinator {
 
     // MARK: - Talk
 
-    /// Read the ambient context — selection, app name, optional screenshot — once per
-    /// Talk thread. Follow-ups reuse it: the user is looking at the same thing, and
-    /// re-capturing on every question would re-send the image cost each time.
-    private func captureTalkContextIfNeeded() {
-        guard talkContext == .none, contextTask == nil else { return }
-        let wantsVision = settings.talkVisionEnabled
+    // MARK: - Circle to ask
+
+    /// A stroke ended. Big enough to be a circle, it makes this utterance a question
+    /// about the region, and the region is captured now — while the user is still
+    /// speaking — so the picture is ready by the time the words are.
+    private func finishLasso() {
+        guard let region = Lasso.region(for: lassoPoints), state.isRecording else {
+            lassoPoints = []
+            lassoPhase = .none
+            return
+        }
+        lassoPhase = .settled
+        send(.regionSelected)
+
         let appName = NSWorkspace.shared.frontmostApplication?.localizedName
         let selected = AccessibilityContext.selectedText()
-
+        contextTask?.cancel()
         contextTask = Task { @MainActor [weak self] in
-            let shot = wantsVision ? await ScreenCapture.screenJPEG() : nil
+            let jpeg = PermissionsService.screenRecordingGranted ? await ScreenCapture.captureRegion(region) : nil
             guard let self, !Task.isCancelled else { return }
+            self.circleMissedPicture = jpeg == nil
             self.talkContext = TalkContext(selectedText: selected,
                                            frontmostAppName: appName,
-                                           screenshotJPEG: shot)
+                                           screenshotJPEG: jpeg,
+                                           isCircledRegion: jpeg != nil)
+        }
+    }
+
+    private func fadeLasso() {
+        guard lassoPhase == .drawing || lassoPhase == .settled else { return }
+        lassoPhase = .fading
+        lassoFadeTask?.cancel()
+        lassoFadeTask = delay(0.6) { [weak self] in
+            self?.lassoPoints = []
+            self?.lassoPhase = .none
         }
     }
 
@@ -656,6 +731,59 @@ final class RecordingCoordinator {
 
             // Re-read: the capture task may have landed since `thread` was built.
             let context = self.talkContext
+
+            // The user circled something and there's no picture of it. Answering
+            // anyway gets "I can't see anything" at best and a confident guess at
+            // worst; neither is what they asked.
+            if self.circleMissedPicture {
+                self.circleMissedPicture = false
+                SmartInserter.copyToClipboard(question)
+                if PermissionsService.screenRecordingGranted {
+                    self.send(.answerFailed("Couldn't capture what you circled. Your question is on the clipboard"))
+                } else {
+                    PermissionsService.requestScreenRecording()
+                    self.send(.answerFailed("Circling needs Screen Recording. Turn it on in System Settings, then reopen the app. Your question is on the clipboard"))
+                }
+                return
+            }
+
+            // When dictation is formatted by Claude over the API, the same model and
+            // key answer the question, and may hand it to an agent instead. Any other
+            // formatter means the user picked a Talk provider and gets that.
+            if settings.preferredFormatter == .claude, let apiKey = AnthropicAPIFormatter.apiKey() {
+                let offerHandoff = settings.agentHandoffEnabled
+                    && ClaudeCLIFormatter.resolveExecutable(explicitPath: settings.formatterClaudePath) != nil
+                let request = TalkRequest(thread: thread, context: context,
+                                          systemPrompt: TalkPromptBuilder.systemPrompt(for: context, offerHandoff: offerHandoff))
+                do {
+                    let reply = try await AnthropicTalkProvider().answer(
+                        request, model: settings.formatterClaudeModel, apiKey: apiKey,
+                        offerHandoff: offerHandoff,
+                        onDelta: { [weak self] delta in Task { @MainActor in self?.appendAnswerDelta(delta) } })
+                    if Task.isCancelled { return }
+                    switch reply {
+                    case let .answer(full):
+                        self.talkThread = thread + [TalkTurn(role: .assistant, text: full)]
+                        self.answerText = full
+                        self.send(.answerReady)
+                        self.speakAnswer(full)
+                    case .agentHandoff:
+                        if self.agents.canStart {
+                            self.handoffRegion = context.isCircledRegion ? context.screenshotJPEG : nil
+                            self.send(.agentRequested(question))
+                        } else {
+                            self.send(.agentUnavailable("Three agents are already running, so it's on your clipboard"))
+                        }
+                    }
+                } catch {
+                    if Task.isCancelled { return }
+                    let reason = Self.describe(error)
+                    Log.talk.error("Talk failed: \(reason, privacy: .public)")
+                    self.send(.answerFailed(reason))
+                }
+                return
+            }
+
             let request = TalkRequest(thread: thread,
                                       context: context,
                                       systemPrompt: TalkPromptBuilder.systemPrompt(for: context))
@@ -676,202 +804,6 @@ final class RecordingCoordinator {
                 Log.talk.error("Talk failed: \(reason, privacy: .public)")
                 self.send(.answerFailed(reason))
             }
-        }
-    }
-
-    // MARK: - Agent
-
-    /// Hand the transcript to the agent.
-    ///
-    /// Not built yet — the chord, the reducer path, and the mode all run end to end,
-    /// but the Claude Code session, the MCP proxy, and the approval gate that
-    /// `AGENT_MODE_SPEC.md` describes do not exist. Failing loudly is the point:
-    /// quietly falling back to dictation would type a task meant for the agent into
-    /// whatever document the user happened to be looking at.
-    private func runAgent(_ task: String) {
-        // The panel is the whole of the agent's UI, so it goes up before anything can
-        // fail — a run that dies during setup has to be visible dying, not silent.
-        var transcript = agentTranscript ?? AgentTranscript()
-        transcript.apply(.requestStarted(task))
-        agentTranscript = transcript
-        hotkeyMonitor.setApprovalPending(false)
-
-        let runID = UUID().uuidString
-        agentRunID = runID
-
-        Task { @MainActor in
-            guard let proxy = await self.preparedProxy() else {
-                self.applyAgentEvent(.failed("Agent Mode has no tools: its MCP servers "
-                                             + "couldn't start. Check Settings."))
-                return
-            }
-            await proxy.beginRun(id: runID)
-            self.agentRuntime.configuration = .init(
-                executablePath: self.settings.formatterClaudePath,
-                mcpConfigPath: MCPServerConfig.writeProxyConfig(),
-                allowedTools: [MCPServerConfig.allowedToolsArgument],
-                stallTimeout: self.settings.agentStallTimeoutSeconds)
-            self.agentRuntime.start(request: task)
-        }
-    }
-
-    /// Build the proxy on first use and connect whatever downstream servers exist.
-    ///
-    /// `connect` never throws: a server that won't start is one unavailable capability,
-    /// not a dead session, which is the spec's rule and the reason a machine without
-    /// SmartThings still gets desktop control.
-    private func preparedProxy() async -> MCPApprovalProxy? {
-        if let agentProxy { return agentProxy }
-        let proxy = MCPApprovalProxy(
-            gate: self,
-            observer: self,
-            controlHandler: { [weak self] tool, arguments in
-                guard let self, tool == AgentModelRouter.escalateTool else {
-                    return "Escalation unavailable — continue the request yourself."
-                }
-                let reason: String
-                if case let .string(text)? = arguments["reason"] { reason = text } else { reason = "" }
-                return await MainActor.run {
-                    self.agentRuntime.escalationAcknowledgement(callID: tool, reason: reason)
-                }
-            })
-        let paths = MCPServerConfig.Paths(macosServer: settings.agentMacOSMCPPath,
-                                          smartThingsAdapter: settings.agentSmartThingsMCPPath,
-                                          nodeRunner: settings.agentNodeRunnerPath)
-        await proxy.connect(MCPServerConfig.launches(paths: paths))
-        Task { await proxy.listen(atPath: MCPServerConfig.socketPath) }
-        agentProxy = proxy
-        startAgentEventPump()
-        return proxy
-    }
-
-    /// One consumer for the life of the app. The runtime's stream never finishes, so
-    /// this task is started once and deliberately never awaited.
-    private func startAgentEventPump() {
-        guard agentEventTask == nil else { return }
-        let events = agentRuntime.events
-        agentEventTask = Task { @MainActor [weak self] in
-            for await event in events { self?.applyAgentEvent(event) }
-        }
-    }
-
-    /// The single door into the transcript. Everything that has to happen *alongside* a
-    /// fold — the hotkey's licence to eat Y/N/A, ending the proxy's run, speaking the
-    /// answer — hangs off here so it cannot be forgotten at one of the call sites.
-    private func applyAgentEvent(_ event: AgentEvent) {
-        var transcript = agentTranscript ?? AgentTranscript()
-        transcript.apply(event)
-        agentTranscript = transcript
-
-        // The entire licence to consume three bare letters system-wide. Left true after
-        // a run dies under a pending prompt, the user loses Y, N and A in every text
-        // field on the machine — so it is derived from the transcript rather than set
-        // by whoever happened to raise the prompt.
-        hotkeyMonitor.setApprovalPending(transcript.pendingApproval != nil)
-        // Escape has to reach a run that is parked at an approval with the mic long
-        // since closed, so "active" spans the whole run and not just the recording.
-        //
-        // It spans the *finished* run too. The agent panel stays up after a failure to
-        // show what went wrong, and `showsAnswerPanel` is false in agent mode, so a
-        // transcript that had stopped being `.isActive` left Esc reaching neither the
-        // monitor's active branch nor its panel branch — the one key the panel tells
-        // the user to press did nothing, and the error stayed on screen until the next
-        // agent press. While a transcript exists, the panel is up and Esc closes it.
-        hotkeyMonitor.setActive(state.isRecording || state.isProcessing || agentTranscript != nil)
-
-        // The reducer parked in `.processing(.answering)` when `.runAgent` was emitted
-        // and has no other way out. Miss this and the dictation hotkey stays dead for
-        // the rest of the session — the single most expensive bug this wiring can have.
-        switch event {
-        case let .responseFinished(text):
-            endAgentRun()
-            // So ⌘C and ⌘⏎ act on the agent's answer, the same as a Talk one.
-            answerText = text
-            send(.answerReady)
-            // Speech happens here and not on `.responseDelta`: the deltas include the
-            // model narrating intermediate turns ("Opening Safari…"), and the spec
-            // allows only the user-facing answer to be read aloud.
-            speakAnswer(text)
-        case let .failed(reason):
-            endAgentRun()
-            send(.answerFailed(reason))
-        case .cancelled:
-            endAgentRun()
-            if state.isProcessing { send(.escPressed) }
-        default:
-            break
-        }
-    }
-
-    /// Stop the run without taking the panel down — the user still needs to see what
-    /// happened before it stopped.
-    private func cancelAgentRun() {
-        // A prompt on screen is a tool call suspended inside the proxy. It has to be
-        // answered, and the only answer that leaves nothing running is no.
-        if let continuation = pendingApproval {
-            pendingApproval = nil
-            continuation.resume(returning: .deny)
-        }
-        if agentRuntime.isRunning {
-            agentRuntime.cancel()        // emits `.cancelled`; the fold does the rest
-        } else {
-            applyAgentEvent(.cancelled)  // nothing to stop, but the run must still end
-        }
-    }
-
-    /// Expire the proxy's per-run state. Called on every ending, and the `beginRun` on
-    /// the next request clears it again — the grant is keyed by run id precisely so a
-    /// missed call here still cannot leak blanket approval into a follow-up.
-    private func endAgentRun() {
-        agentRunID = nil
-        guard let proxy = agentProxy else { return }
-        Task { await proxy.endRun() }
-    }
-
-    /// Answer whichever prompt is on screen. Buttons and keys converge here — the keys
-    /// carry no id because the user is answering what they can see.
-    func resolveApproval(decision: ApprovalDecision) {
-        guard let id = agentTranscript?.pendingApproval?.id else { return }
-        resolveApproval(id: id, decision: decision)
-    }
-
-    func resolveApproval(id: String, decision: ApprovalDecision) {
-        guard let continuation = pendingApproval else { return }
-        pendingApproval = nil
-        // Resume the held tool call *first*. Folding the event without resuming would
-        // show the user a decision the suspended call never received.
-        continuation.resume(returning: decision)
-        applyAgentEvent(.approvalResolved(id: id, decision: decision))
-    }
-
-    /// Tear the run and its conversation down: Escape on a settled run, or the
-    /// 15-minute idle expiry. Takes the panel with it — nothing hides it on a timer.
-    func endAgentConversation() {
-        agentRuntime.cancel()
-        agentRuntime.reset()
-        // A prompt on screen when the conversation ends is a tool call still suspended
-        // in the proxy. Denying it is the only ending that leaves nothing running.
-        if let continuation = pendingApproval {
-            pendingApproval = nil
-            continuation.resume(returning: .deny)
-        }
-        endAgentRun()
-        agentTranscript = nil
-        hotkeyMonitor.setApprovalPending(false)
-        // The panel is gone, so Esc belongs to whatever the user is typing into again.
-        hotkeyMonitor.setActive(state.isRecording || state.isProcessing)
-        let proxy = agentProxy
-        Task { await proxy?.shutdown(); await agentScratch.reset() }
-        agentProxy = nil
-    }
-
-    /// Delete anything a conversation left behind once it has been idle 15 minutes.
-    /// The store owns no clock of its own — every timer in this app is the
-    /// coordinator's, and a second one would be a second answer to "is this over".
-    func expireAgentConversationIfIdle() async {
-        guard agentTranscript != nil, !(agentTranscript?.phase.isActive ?? false) else { return }
-        if await agentScratch.expireIfIdle(agentRuntime.conversation) {
-            endAgentConversation()
         }
     }
 
@@ -910,6 +842,15 @@ final class RecordingCoordinator {
         guard let spoken = SpeechText.spoken(from: text, limit: config.maxCharacters) else {
             return
         }
+        speechOutput(for: config)?.speak(spoken, config: config)
+    }
+
+    /// An agent's final answer arrives whole, and may land while a Talk answer is
+    /// streaming — so it never touches that answer's sentence splitter.
+    private func speakAgentAnswer(_ text: String) {
+        let config = settings.speechConfig
+        guard config.enabled,
+              let spoken = SpeechText.spoken(from: text, limit: config.maxCharacters) else { return }
         speechOutput(for: config)?.speak(spoken, config: config)
     }
 
@@ -995,7 +936,7 @@ final class RecordingCoordinator {
         guard case .processing(.answering) = state else { return }
         // The first token of a new answer replaces the old one; everything after
         // appends to it.
-        if !streamStarted { answerText = ""; streamStarted = true }
+        if !streamStarted { answerText = ""; streamStarted = true; fadeLasso() }
         answerText += delta
         speakStreamingDelta(delta)
     }
@@ -1109,51 +1050,35 @@ final class RecordingCoordinator {
     }
 }
 
-// MARK: - The approval gate
+#if DEBUG
+// MARK: - Render harness
 
-/// The coordinator is the gate because the gate needs the user, and the user is at the
-/// panel the coordinator drives. The proxy deliberately knows nothing about either.
-extension RecordingCoordinator: AgentApprovalGate {
-
-    /// Suspend the tool call until the user answers.
-    ///
-    /// The suspension is the enforcement: the downstream MCP server has not been sent
-    /// anything yet, so "deny" means the action never happened rather than that it was
-    /// undone. There is no timeout on purpose — a prompt that expires into a default
-    /// answer is a prompt that eventually answers itself.
-    func decide(_ request: AgentApprovalRequest) async -> ApprovalDecision {
-        // The proxy already checked this, but it is cheap and it is the difference
-        // between one forgotten `endRun` and a follow-up inheriting blanket approval.
-        if agentTranscript?.allowAllForRun == true { return .allowAll }
-
-        return await withCheckedContinuation { continuation in
-            // Only one can be outstanding: the proxy is suspended right here, so it
-            // cannot ask a second question until this returns. If one is somehow
-            // already parked, refuse the newcomer rather than orphan the old call.
-            guard pendingApproval == nil else {
-                continuation.resume(returning: .deny)
-                return
-            }
-            pendingApproval = continuation
-            applyAgentEvent(.approvalRequested(request))
+extension RecordingCoordinator {
+    /// Pose the coordinator for `UIRenderHarness`, which draws every overlay state to a
+    /// PNG without a microphone, a model, or a keypress. Debug builds only.
+    func debugPose(state: DictationState,
+                   showsAnswerPanel: Bool = false,
+                   answer: String = "",
+                   question: String = "",
+                   history: [TalkTurn] = [],
+                   levels: [Float] = [],
+                   lassoPhase: LassoPhase = .none,
+                   handoff: String? = nil) {
+        self.state = state
+        self.showsAnswerPanel = showsAnswerPanel
+        self.answerText = answer
+        self.question = question
+        self.talkHistory = history
+        self.levelHistory = levels
+        self.lassoPhase = lassoPhase
+        if let handoff {
+            var m = DictationStateMachine()
+            m.handle(.optionDown); m.handle(.minHoldElapsed); m.handle(.optionUp)
+            m.handle(.captureFinished(hasSpeech: true)); m.handle(.transcriptReady(handoff))
+            m.handle(.agentRequested(handoff))
+            machine = m
+            handoffStartedAt = Date().addingTimeInterval(-0.6)
         }
     }
 }
-
-// MARK: - Step reporting
-
-extension RecordingCoordinator: AgentProxyObserver {
-
-    /// `nonisolated` because the proxy is an actor calling this synchronously from its
-    /// own executor. Hopping here rather than making the proxy await the main actor
-    /// keeps a slow SwiftUI render off the path a tool call waits on.
-    nonisolated func proxyDidUpdate(call: AgentToolCall, status: AgentStepStatus, detail: String?) {
-        Task { @MainActor in
-            // The step id is the tool call id, which is also the approval id — that
-            // shared identity is what lets the panel draw "you denied this" against the
-            // step it applied to instead of in a list of its own.
-            let step = AgentStep(id: call.id, call: call, status: status, result: detail)
-            self.applyAgentEvent(.step(step))
-        }
-    }
-}
+#endif

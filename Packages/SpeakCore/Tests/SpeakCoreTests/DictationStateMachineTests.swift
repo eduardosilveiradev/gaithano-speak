@@ -249,123 +249,152 @@ struct DictationStateMachineTests {
         #expect(down.contains(.startCapture))
     }
 
-    // MARK: - Agent mode
+    // MARK: - Agent handoff
 
-    /// Drive a chord press through to a transcript, returning the effects that
-    /// transcript produced.
-    private func runToTranscript(_ m: inout DictationStateMachine,
-                                 down: DictationEvent,
-                                 text: String) -> [Effect] {
-        m.handle(down)
+    /// Drive a press through to a transcript, returning the effects that transcript
+    /// produced.
+    @discardableResult
+    private func runToTranscript(_ m: inout DictationStateMachine, text: String) -> [Effect] {
+        m.handle(.optionDown)
         m.handle(.minHoldElapsed)
         m.handle(.optionUp)
         m.handle(.captureFinished(hasSpeech: true))
         return m.handle(.transcriptReady(text))
     }
 
-    @Test("The agent chord runs the whole utterance as an agent task")
-    func agentChordRunsTheTask() {
+    private let task = "restart checkout service on staging and tell me if latency drops"
+
+    @Test("A handoff from formatting waits out the window, then runs the transcript")
+    func handoffFromDictation() {
         var m = DictationStateMachine()
+        runToTranscript(&m, text: task)
+        #expect(m.state == .processing(.formatting))
 
-        let down = m.handle(.agentDown)
-        #expect(m.mode == .agent)
-        #expect(m.state == .recording(.hold, minHoldPassed: false))
-        #expect(down == [.startCapture, .scheduleMinHoldTimer])
+        let requested = m.handle(.agentRequested(task))
+        #expect(m.state == .processing(.handingOff))
+        #expect(requested == [.endTalkThread, .scheduleHandoffDelay])
+        #expect(m.handoffTask == task)
 
-        m.handle(.minHoldElapsed)
-        m.handle(.optionUp)
-        m.handle(.captureFinished(hasSpeech: true))
-
-        let effects = m.handle(.transcriptReady("open safari and search for tide times"))
-        #expect(effects == [.runAgent("open safari and search for tide times")])
-        #expect(m.state == .processing(.answering))
-        // The panel goes up now and narrates the run, exactly as Talk does.
-        #expect(m.hasAnswer)
+        let elapsed = m.handle(.handoffDelayElapsed)
+        #expect(elapsed == [.runAgent(task)])
+        // The run lives outside the reducer: dictation is free the moment it starts.
+        #expect(m.state == .idle)
+        #expect(m.handoffTask == nil)
     }
 
-    @Test("The dictation chord is still dictation")
-    func dictationChordStaysDictation() {
+    @Test("Esc during the window cancels the run before it starts")
+    func escCancelsHandoff() {
         var m = DictationStateMachine()
-        let effects = runToTranscript(&m, down: .optionDown, text: "hello world this is a test")
-        #expect(m.mode == .dictate)
-        #expect(effects.contains(.format("hello world this is a test")))
+        runToTranscript(&m, text: task)
+        m.handle(.agentRequested(task))
+
+        #expect(m.handle(.escPressed) == [.cancelHandoffDelay])
+        #expect(m.state == .idle)
+        // A late timer must not resurrect it.
+        #expect(m.handle(.handoffDelayElapsed).isEmpty)
+    }
+
+    @Test("⌘↩ during the window types the words instead")
+    func typeInstead() {
+        var m = DictationStateMachine()
+        runToTranscript(&m, text: task)
+        m.handle(.agentRequested(task))
+
+        #expect(m.handle(.typeInsteadRequested) == [.cancelHandoffDelay, .formatWithoutModel(task)])
+        #expect(m.state == .processing(.formatting))
+        #expect(m.handle(.formatReady("Restart.")) == [.insert("Restart.", viaClipboard: false)])
+        #expect(m.handle(.insertFinished) == [.persist])
+        #expect(m.handle(.handoffDelayElapsed).isEmpty)
     }
 
     /// Parakeet answers a second of room tone with its best short guess. Typing
     /// "Thank you." is fine; handing it to something that clicks is not.
-    @Test("Silence artifacts never reach the agent")
+    @Test("Silence artifacts never reach an agent")
     func silenceNeverStartsARun() {
         var m = DictationStateMachine()
-        let effects = runToTranscript(&m, down: .agentDown, text: "Thank you.")
-        #expect(!effects.contains(.runAgent("Thank you.")))
+        runToTranscript(&m, text: "Thank you.")
+        let effects = m.handle(.agentRequested("Thank you."))
+        #expect(!effects.contains(.scheduleHandoffDelay))
         #expect(m.state == .notice(.noSpeech))
     }
 
-    @Test("A second agent request replaces the run in flight")
-    func agentChordRestartsAnActiveRun() {
+    @Test("A Talk answer can hand off too, and takes its panel with it")
+    func handoffFromTalk() {
         var m = DictationStateMachine()
-        _ = runToTranscript(&m, down: .agentDown, text: "open safari")
-        #expect(m.state == .processing(.answering))
+        m.handle(.optionDown)
+        m.handle(.talkModifierEngaged)
+        m.handle(.minHoldElapsed)
+        m.handle(.optionUp)
+        m.handle(.captureFinished(hasSpeech: true))
+        m.handle(.transcriptReady(task))
+        #expect(m.hasAnswer)
 
-        let effects = m.handle(.agentDown)
-        #expect(effects == [.cancelWork, .startCapture, .scheduleMinHoldTimer])
+        let effects = m.handle(.agentRequested(task))
+        #expect(effects == [.hideAnswerPanel, .endTalkThread, .scheduleHandoffDelay])
+        #expect(!m.hasAnswer)
+        #expect(m.state == .processing(.handingOff))
+    }
+
+    @Test("A handoff request outside formatting or answering is ignored")
+    func strayHandoffIgnored() {
+        var m = DictationStateMachine()
+        #expect(m.handle(.agentRequested(task)).isEmpty)
+        m.handle(.optionDown)
+        #expect(m.handle(.agentRequested(task)).isEmpty)
         #expect(m.state == .recording(.hold, minHoldPassed: false))
-        #expect(m.mode == .agent)
-        // The panel stays up: the user is correcting a run they can still see.
+    }
+
+    @Test("With no room for another agent, the words go to the clipboard with the reason")
+    func agentUnavailable() {
+        var m = DictationStateMachine()
+        runToTranscript(&m, text: task)
+        let effects = m.handle(.agentUnavailable("Three agents are already running"))
+        #expect(effects == [.endTalkThread, .rescueToClipboard, .scheduleNoticeDismiss])
+        #expect(m.state == .notice(.copiedToClipboard(reason: "Three agents are already running")))
+    }
+
+    @Test("Text is rerouted to the clipboard when an agent took the focus")
+    func insertRerouted() {
+        var m = DictationStateMachine()
+        runToTranscript(&m, text: "hello world this is a test")
+        m.handle(.formatReady("Hello world, this is a test."))
+        let effects = m.handle(.insertRerouted)
+        #expect(effects == [.rescueToClipboard, .scheduleNoticeDismiss, .persist])
+        if case .notice(.copiedToClipboard) = m.state {} else { Issue.record("expected a clipboard notice") }
+        #expect(m.handle(.insertRerouted).isEmpty)
+    }
+
+    @Test("A new press during the window is ignored rather than stacking a second utterance")
+    func pressDuringWindowIgnored() {
+        var m = DictationStateMachine()
+        runToTranscript(&m, text: task)
+        m.handle(.agentRequested(task))
+        #expect(m.handle(.optionDown).isEmpty)
+        #expect(m.state == .processing(.handingOff))
+    }
+
+    // MARK: - Circle to ask
+
+    @Test("A lasso drawn while recording turns the utterance into a question")
+    func lassoMakesAQuestion() {
+        var m = DictationStateMachine()
+        m.handle(.optionDown)
+        m.handle(.minHoldElapsed)
+        m.handle(.regionSelected)
+        #expect(m.mode == .talk)
+        m.handle(.optionUp)
+        m.handle(.captureFinished(hasSpeech: true))
+        let effects = m.handle(.transcriptReady("what is this spike"))
+        #expect(effects == [.answer("what is this spike")])
         #expect(m.hasAnswer)
     }
 
-    /// Dictating into a document while the agent works is an ordinary thing to do,
-    /// and it must not silently kill the run.
-    @Test("The dictation chord leaves an active agent run alone")
-    func dictationChordDoesNotCancelARun() {
+    @Test("A lasso outside a recording changes nothing")
+    func lassoWhileIdleIgnored() {
         var m = DictationStateMachine()
-        _ = runToTranscript(&m, down: .agentDown, text: "open safari")
-
-        #expect(m.handle(.optionDown).isEmpty)
-        #expect(m.state == .processing(.answering))
-        #expect(m.mode == .agent)
-    }
-
-    @Test("Esc cancels an agent run and tears the panel down")
-    func escCancelsAnAgentRun() {
-        var m = DictationStateMachine()
-        _ = runToTranscript(&m, down: .agentDown, text: "open safari")
-
-        let effects = m.handle(.escPressed)
-        #expect(effects == [.cancelWork, .hideAnswerPanel, .endTalkThread])
+        #expect(m.handle(.regionSelected).isEmpty)
+        #expect(m.mode == .dictate)
         #expect(m.state == .idle)
-        #expect(!m.hasAnswer)
-    }
-
-    /// Control is part of the agent chord, so a stray `.talkModifierEngaged` from a
-    /// future caller must not quietly turn an action run into a question.
-    @Test("An agent utterance is never demoted to Talk")
-    func agentIsNeverDemoted() {
-        var m = DictationStateMachine()
-        m.handle(.agentDown)
-        m.handle(.talkModifierEngaged)
-        #expect(m.mode == .agent)
-    }
-
-    @Test("The agent chord double-taps into hands-free, still as an agent task")
-    func agentChordLocks() {
-        var m = DictationStateMachine()
-        m.handle(.agentDown)
-        #expect(m.handle(.optionUp) == [.scheduleLockWindowTimer])
-        let down = m.handle(.agentDown)
-        #expect(m.state == .recording(.locked, minHoldPassed: true))
-        #expect(down.contains(.cancelLockWindowTimer))
-        #expect(m.mode == .agent)
-    }
-
-    @Test("Secure input disarms the agent chord too")
-    func agentChordBlockedBySecureInput() {
-        var m = DictationStateMachine()
-        m.handle(.secureInputChanged(true))
-        #expect(m.state == .blockedSecureInput)
-        #expect(m.handle(.agentDown).isEmpty)
-        #expect(m.state == .blockedSecureInput)
     }
 
     // MARK: - Ignored / no-op transitions

@@ -27,6 +27,12 @@ public enum AgentToolAllowlist {
     public static let prefix = "mcp__"
     static let separator = "__"
 
+    /// The one MCP server Claude Code sees: the approval proxy. Claude Code prefixes
+    /// every tool with it, so the name it actually calls is
+    /// `mcp__gaithano__mcp__macos__click_coordinate`, not the qualified name above.
+    public static let proxyServerName = "gaithano"
+    public static let proxyPrefix = "\(prefix)\(proxyServerName)\(separator)"
+
     public static func qualifiedName(server: MCPServerID, tool: String) -> String {
         "\(prefix)\(server.rawValue)\(separator)\(tool)"
     }
@@ -143,6 +149,9 @@ public enum AgentToolAllowlist {
     static let controlTools: Set<String> = [
         "escalate_model",
         "request_approval",
+        // The region the user circled while asking, as image content. Read-only: it
+        // returns a picture the user chose to share and touches nothing.
+        "view_selection",
     ]
 
     public static func tools(for server: MCPServerID) -> Set<String> {

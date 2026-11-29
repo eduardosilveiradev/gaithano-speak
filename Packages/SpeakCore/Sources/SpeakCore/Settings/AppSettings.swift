@@ -2,11 +2,11 @@ import Foundation
 
 /// Which physical key(s) arm dictation.
 ///
-/// Adding Control to whichever choice is active upgrades the utterance to Talk, so
-/// no option here may itself require Control — that gesture is spoken for.
+/// There is one chord today (`HotkeyChord.dictation`); this enum survives so stored
+/// preferences keep decoding, and so a future choice has somewhere to live.
 public enum HotkeyChoice: String, Codable, Sendable, CaseIterable {
-    /// Right Command + Right Option. The raw value is from when the chord was right
-    /// Control + Option, kept so stored preferences still decode.
+    /// Left Control + Left Option. The raw value predates two moves of the chord
+    /// (right ⌃⌥, then right ⌘⌥) and is kept so stored preferences still decode.
     case rightControlRightOption
     case eitherOption
     case leftOption
@@ -19,7 +19,7 @@ public enum HotkeyChoice: String, Codable, Sendable, CaseIterable {
 
     public var displayName: String {
         switch self {
-        case .rightControlRightOption: return "Right Command + Right Option (⌘⌥)"
+        case .rightControlRightOption: return "Left Control + Left Option (⌃⌥)"
         case .eitherOption: return "Either Option (⌥)"
         case .leftOption: return "Left Option (⌥)"
         case .rightOption: return "Right Option (⌥)"
@@ -87,6 +87,16 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// page, on a device, or on the user at an approval prompt — so elapsed time says
     /// nothing about whether it is stuck. Silence does.
     public var agentStallTimeoutSeconds: Double
+    /// Let the dictation model hand a request to an agent (`start_agent_mode`).
+    /// Only the Anthropic API formatter can do it; every other path just types.
+    public var agentHandoffEnabled: Bool
+    /// Dragging while the chord is held draws a circle and makes the utterance a
+    /// question about it. Off, the mouse is never taken.
+    public var lassoEnabled: Bool
+    /// How long the "handing this to an agent" card waits before the run starts —
+    /// the window in which esc cancels and ⌘↩ types the words instead. Zero starts
+    /// the run immediately.
+    public var agentHandoffDelay: Double
 
     // MARK: Dictionary learning
 
@@ -196,6 +206,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
                 agentSmartThingsMCPPath: String = "",
                 agentNodeRunnerPath: String = "",
                 agentStallTimeoutSeconds: Double = 120,
+                agentHandoffEnabled: Bool = true,
+                lassoEnabled: Bool = true,
+                agentHandoffDelay: Double = 1.5,
                 dictionaryLearningEnabled: Bool = true,
                 dictionaryLearningAutoAccept: Bool = false,
                 talkEnabled: Bool = true,
@@ -232,6 +245,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.agentSmartThingsMCPPath = agentSmartThingsMCPPath
         self.agentNodeRunnerPath = agentNodeRunnerPath
         self.agentStallTimeoutSeconds = agentStallTimeoutSeconds
+        self.agentHandoffEnabled = agentHandoffEnabled
+        self.lassoEnabled = lassoEnabled
+        self.agentHandoffDelay = agentHandoffDelay
         self.dictionaryLearningEnabled = dictionaryLearningEnabled
         self.dictionaryLearningAutoAccept = dictionaryLearningAutoAccept
         self.talkEnabled = talkEnabled
@@ -281,6 +297,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         agentSmartThingsMCPPath = try c.decodeIfPresent(String.self, forKey: .agentSmartThingsMCPPath) ?? d.agentSmartThingsMCPPath
         agentNodeRunnerPath = try c.decodeIfPresent(String.self, forKey: .agentNodeRunnerPath) ?? d.agentNodeRunnerPath
         agentStallTimeoutSeconds = try c.decodeIfPresent(Double.self, forKey: .agentStallTimeoutSeconds) ?? d.agentStallTimeoutSeconds
+        agentHandoffEnabled = try c.decodeIfPresent(Bool.self, forKey: .agentHandoffEnabled) ?? d.agentHandoffEnabled
+        lassoEnabled = try c.decodeIfPresent(Bool.self, forKey: .lassoEnabled) ?? d.lassoEnabled
+        agentHandoffDelay = try c.decodeIfPresent(Double.self, forKey: .agentHandoffDelay) ?? d.agentHandoffDelay
         dictionaryLearningEnabled = try c.decodeIfPresent(Bool.self, forKey: .dictionaryLearningEnabled) ?? d.dictionaryLearningEnabled
         dictionaryLearningAutoAccept = try c.decodeIfPresent(Bool.self, forKey: .dictionaryLearningAutoAccept) ?? d.dictionaryLearningAutoAccept
         talkEnabled = try c.decodeIfPresent(Bool.self, forKey: .talkEnabled) ?? d.talkEnabled
