@@ -80,17 +80,29 @@ final class SystemSpeechOutput: SpeechOutput {
 @MainActor
 final class QwenSpeechOutput: SpeechOutput {
     private var sidecar: Sidecar?
-    private var player: AVAudioPlayer?
+    /// Streamed chunks are scheduled back to back on one player node, so a clip
+    /// boundary every second doesn't click. The time-pitch unit carries the rate
+    /// setting: Qwen has no speaking-rate control of its own.
+    private let engine = AVAudioEngine()
+    private let playerNode = AVAudioPlayerNode()
+    private let timePitch = AVAudioUnitTimePitch()
+    /// The format the graph is connected for, nil until the first chunk arrives.
+    private var connectedFormat: AVAudioFormat?
     /// Fragments waiting to be synthesised, in the order they were handed over.
     private var pending: [String] = []
     /// Whether a drain loop is already consuming `pending`.
     private var draining = false
-    /// Resumed when the current clip ends, so the drain loop plays one at a time
-    /// instead of overlapping every fragment it has finished synthesising.
-    private var finishedPlaying: CheckedContinuation<Void, Never>?
-    /// Bumped on every `speak` and `stop`, so a synthesis that finishes after the user
+    /// Bumped on every `speak` and `stop`, so a chunk that arrives after the user
     /// has moved on is discarded instead of talking over the next thing.
     private var generation = 0
+    /// Seconds of audio scheduled and not yet played.
+    private var unplayed = 0.0
+    /// Audio to queue before playback starts, or restarts after running dry.
+    ///
+    /// Streamed chunks arrive at roughly realtime, and measured in the app they landed
+    /// ~0.25s after the previous one had finished — a stutter every second. Holding
+    /// two chunks back costs ~1s before the first word and keeps generation ahead.
+    private static let lead = 1.5
     /// Remembered so a failed start isn't retried on every single answer, which would
     /// mean a 13s process launch per utterance for a user whose Python is broken.
     private var startupFailed = false
@@ -104,48 +116,98 @@ final class QwenSpeechOutput: SpeechOutput {
         enqueue(text, config: config)
     }
 
-    /// Append one fragment. Synthesis and playback are both serialised, so fragments
-    /// come out in the order they arrived even though a later one may finish
-    /// synthesising first.
+    /// Append one fragment. Synthesis is serialised and chunks are scheduled in the
+    /// order they arrive, so fragments come out in the order they were handed over.
     func enqueue(_ text: String, config: SpeechConfig) {
         guard let sidecar = ensureSidecar(config: config) else { return }
         pending.append(text)
         drain(sidecar: sidecar, config: config)
     }
 
-    /// One drain task at a time, taking the queue in order. A second `enqueue` while
-    /// this is running just leaves more in `pending` for the same loop to pick up.
+    /// One drain task at a time, taking the queue in order. It does not wait for
+    /// playback: the next fragment is synthesised while this one is still being
+    /// spoken, and the player node queues the audio. It used to wait for each clip to
+    /// finish first, which made every chunk a full synthesis of silence followed by
+    /// as long again of speech.
     private func drain(sidecar: Sidecar, config: SpeechConfig) {
         guard !draining else { return }
         draining = true
-        let mine = generation
         let voice = config.voice.rawValue
+        let rate = Float(max(0.5, min(2.0, config.rate / 175.0)))
 
         Task { [weak self] in
-            defer { Task { @MainActor in self?.draining = false } }
-            while true {
-                guard let self, self.generation == mine else { return }
-                guard !self.pending.isEmpty else { return }
+            while let self, !self.pending.isEmpty {
                 let next = self.pending.removeFirst()
-
-                guard let url = await sidecar.synthesize(text: next, voice: voice) else {
-                    continue   // one bad fragment shouldn't silence the rest
+                let mine = self.generation
+                await sidecar.synthesize(text: next, voice: voice, generation: mine) { [weak self] url in
+                    await self?.schedule(url, generation: mine, rate: rate)
                 }
-                defer { try? FileManager.default.removeItem(at: url) }
-                // Discard a fragment that finished after the user moved on.
-                guard self.generation == mine else { return }
-                await self.playToEnd(url, config: config)
+                // A fragment shorter than the lead is all there is: play it.
+                if mine == self.generation, self.unplayed > 0 { self.playerNode.play() }
             }
+            self?.draining = false
+        }
+    }
+
+    /// Queue one streamed chunk behind whatever is already playing.
+    private func schedule(_ url: URL, generation chunkGeneration: Int, rate: Float) {
+        defer { try? FileManager.default.removeItem(at: url) }
+        // Discard a chunk that finished after the user moved on.
+        guard chunkGeneration == generation else { return }
+        do {
+            let file = try AVAudioFile(forReading: url)
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat,
+                                                frameCapacity: AVAudioFrameCount(file.length)) else { return }
+            try file.read(into: buffer)
+            if connectedFormat != file.processingFormat {
+                if connectedFormat == nil {
+                    engine.attach(playerNode)
+                    engine.attach(timePitch)
+                }
+                engine.connect(playerNode, to: timePitch, format: file.processingFormat)
+                engine.connect(timePitch, to: engine.mainMixerNode, format: file.processingFormat)
+                connectedFormat = file.processingFormat
+            }
+            // Paused when idle, and stopped by an output-device change.
+            if !engine.isRunning { try engine.start() }
+            timePitch.rate = rate
+            let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
+            unplayed += seconds
+            playerNode.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                Task { @MainActor in self?.played(seconds, generation: chunkGeneration) }
+            }
+            if !playerNode.isPlaying, unplayed >= Self.lead { playerNode.play() }
+        } catch {
+            Log.talk.error("Couldn't play synthesised speech: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Pause when the queue runs dry, so the next chunk waits for a lead again
+    /// instead of playing the moment it lands and stuttering through the rest. The
+    /// engine pauses too, so an idle app doesn't hold the output device open.
+    private func played(_ seconds: Double, generation chunkGeneration: Int) {
+        guard chunkGeneration == generation else { return }
+        unplayed -= seconds
+        if unplayed < 0.01 {
+            unplayed = 0
+            playerNode.pause()
+            engine.pause()
         }
     }
 
     func stop() {
         generation += 1
         pending.removeAll()
-        player?.stop()
-        player = nil
-        finishedPlaying?.resume()
-        finishedPlaying = nil
+        unplayed = 0
+        // Nothing is attached until the first chunk, and every answer starts here.
+        if connectedFormat != nil {
+            // Drops every scheduled buffer, not just the one playing.
+            playerNode.stop()
+            engine.pause()
+        }
+        // Without this the sidecar keeps generating the old answer and the next one
+        // queues behind it.
+        sidecar?.cancel(below: generation)
     }
 
     /// Shut the sidecar down. Called when speech is switched off in Settings and at
@@ -184,43 +246,6 @@ final class QwenSpeechOutput: SpeechOutput {
             }
         }
         return created
-    }
-
-    /// Play one clip and wait for it to finish.
-    ///
-    /// The wait is what keeps a streamed answer in order: without it the drain loop
-    /// would start the next fragment the moment its synthesis returned, and two
-    /// sentences would talk over each other. `AVAudioPlayer.duration` is used rather
-    /// than the delegate callback because the delegate would have to be a separate
-    /// non-isolated object, and the duration of a file we just wrote is exact.
-    private func playToEnd(_ url: URL, config: SpeechConfig) async {
-        let player: AVAudioPlayer
-        do {
-            player = try AVAudioPlayer(contentsOf: url)
-        } catch {
-            Log.talk.error("Couldn't play synthesised speech: \(error.localizedDescription, privacy: .public)")
-            return
-        }
-        // Qwen has no speaking-rate control of its own — it generates at whatever
-        // pace it generates — so the rate setting is applied at playback instead.
-        // Without this the slider silently did nothing on this engine, and there was
-        // no way to speed up a voice that reads slowly.
-        player.enableRate = true
-        player.rate = Float(max(0.5, min(2.0, config.rate / 175.0)))
-        self.player = player
-        player.play()
-
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            finishedPlaying = continuation
-            let seconds = max(player.duration / Double(player.rate), 0.05)
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                // `stop()` may have resumed and cleared it already.
-                guard let self, let waiting = self.finishedPlaying else { return }
-                self.finishedPlaying = nil
-                waiting.resume()
-            }
-        }
     }
 
     /// The sidecar lives next to the other bundled resources. There is deliberately no
@@ -275,7 +300,8 @@ final class QwenSpeechOutput: SpeechOutput {
         private let python: URL
         private let script: URL
         private let process = Process()
-        private let input = Pipe()
+        private nonisolated let input = Pipe()
+        private nonisolated let writeLock = NSLock()
         private let output = Pipe()
         private var started = false
 
@@ -317,37 +343,62 @@ final class QwenSpeechOutput: SpeechOutput {
             return true
         }
 
-        func synthesize(text: String, voice: String) async -> URL? {
-            if !started, await !start() { return nil }
+        /// Run one job, handing each streamed chunk to `onChunk` as it arrives and
+        /// returning once the sidecar says the job is done (finished, cancelled, or
+        /// failed). `onChunk` owns the file and deletes it.
+        func synthesize(text: String, voice: String, generation: Int,
+                        onChunk: @Sendable (URL) async -> Void) async {
+            if !started, await !start() { return }
             let out = FileManager.default.temporaryDirectory
-                .appendingPathComponent("gaithano-tts-\(UUID().uuidString).wav")
-            let job: [String: Any] = ["text": text, "voice": voice, "out": out.path]
-            guard let data = try? JSONSerialization.data(withJSONObject: job) else { return nil }
+                .appendingPathComponent("gaithano-tts-\(UUID().uuidString)")
+            let job: [String: Any] = ["text": text, "voice": voice, "out": out.path,
+                                      "generation": generation]
+            guard let data = try? JSONSerialization.data(withJSONObject: job) else { return }
 
+            guard send(data) else {
+                started = false
+                return
+            }
+            while let reply = readReply() {
+                if let path = reply["chunk"] as? String {
+                    await onChunk(URL(fileURLWithPath: path))
+                    continue
+                }
+                if reply["ok"] as? Bool != true {
+                    let why = reply["error"] as? String ?? "unknown error"
+                    Log.talk.error("TTS synthesis failed: \(why, privacy: .public)")
+                }
+                return
+            }
+            started = false   // EOF: the process died.
+        }
+
+        /// Cancel every job from an earlier generation: the one in progress stops at
+        /// its next chunk, and one not yet sent — `synthesize` waits for the model to
+        /// load, this doesn't — is skipped when it arrives. Nonisolated because the
+        /// actor is busy inside `synthesize` for exactly as long as this matters.
+        nonisolated func cancel(below generation: Int) {
+            _ = send(Data(#"{"command":"cancel","generation":\#(generation)}"#.utf8))
+        }
+
+        /// One line to the sidecar's stdin. Locked because `cancel` writes from
+        /// outside the actor, and a job line over PIPE_BUF could otherwise interleave.
+        @discardableResult
+        nonisolated private func send(_ line: Data) -> Bool {
+            writeLock.lock()
+            defer { writeLock.unlock() }
             do {
-                try input.fileHandleForWriting.write(contentsOf: data + Data("\n".utf8))
+                try input.fileHandleForWriting.write(contentsOf: line + Data("\n".utf8))
+                return true
             } catch {
                 Log.talk.error("TTS sidecar stdin closed: \(error.localizedDescription, privacy: .public)")
-                started = false
-                return nil
+                return false
             }
-
-            guard let reply = readReply() else {
-                started = false
-                return nil
-            }
-            if reply["ok"] as? Bool == true, FileManager.default.fileExists(atPath: out.path) {
-                return out
-            }
-            let why = reply["error"] as? String ?? "unknown error"
-            Log.talk.error("TTS synthesis failed: \(why, privacy: .public)")
-            return nil
         }
 
         func quit() {
             guard process.isRunning else { return }
-            let job = Data(#"{"command":"quit"}"# .utf8) + Data("\n".utf8)
-            try? input.fileHandleForWriting.write(contentsOf: job)
+            send(Data(#"{"command":"quit"}"#.utf8))
             terminate()
         }
 

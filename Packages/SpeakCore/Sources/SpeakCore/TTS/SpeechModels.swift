@@ -146,10 +146,20 @@ public enum SpeechText {
         // Collapse the blank lines the removals left behind.
         result = result.replacingOccurrences(of: #"\n{3,}"#, with: "\n\n",
                                              options: .regularExpression)
+        // Emoji have no reading, and Qwen3-TTS improvises one: given "🎉" alone it
+        // produced 4.6s of babble. Keycap bases (0-9, #, *) are emoji too, so only
+        // scalars past Latin-1 count.
+        result.unicodeScalars.removeAll { $0.properties.isEmoji && $0.value > 0xFF }
         result = result.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        guard !result.isEmpty else { return nil }
-        return clamp(result, to: limit)
+        // Nothing to pronounce — checked after clamping, since a tiny remaining
+        // budget can cut a fragment down to "(.". Handed a bare ":" Qwen3-TTS once
+        // spoke for 10.8s, and a stream's sentence splitter can emit exactly that.
+        let clamped = clamp(result, to: limit)
+        guard clamped.unicodeScalars.contains(where: CharacterSet.alphanumerics.contains) else {
+            return nil
+        }
+        return clamped
     }
 
     /// Replace every ellipsis with a full stop.

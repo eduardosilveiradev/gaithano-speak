@@ -136,6 +136,19 @@ struct SpeechTextTests {
     func whitespaceOnly() {
         #expect(SpeechText.spoken(from: "   \n\n  ", limit: 600) == nil)
     }
+
+    /// Given nothing pronounceable, Qwen3-TTS babbles: a bare ":" came out as 10.8s
+    /// of speech in no language.
+    @Test("A fragment with nothing to pronounce says nothing", arguments: [":", "🎉", "— !", "😂😂"])
+    func unpronounceable(fragment: String) {
+        #expect(SpeechText.spoken(from: fragment, limit: 600) == nil)
+    }
+
+    @Test("Emoji are dropped, the words and digits around them kept")
+    func emojiDropped() {
+        #expect(SpeechText.spoken(from: "Shipped 3 fixes 🎉", limit: 600) == "Shipped 3 fixes")
+        #expect(SpeechText.spoken(from: "2.", limit: 600) == "2.")
+    }
 }
 
 @Suite("Speech settings")
