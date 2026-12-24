@@ -228,6 +228,11 @@ final class HotkeyMonitor: @unchecked Sendable {
         }
 
         if type == .keyDown {
+            // Only a keyboard gives commands; posted events carry their sender's pid.
+            // Our own typing uses key code 0, which is `A`, so dictating a short text
+            // beside a waiting approval would answer "allow all". An agent's Esc or Y
+            // would likewise cancel the user's recording or approve its own request.
+            if event.getIntegerValueField(.eventSourceUnixProcessID) != 0 { return false }
             if keyCode == Self.kEsc {
                 if isActive || hasPanel || hasApproval {
                     emit(.escPressed)

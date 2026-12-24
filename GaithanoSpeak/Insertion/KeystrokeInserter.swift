@@ -24,6 +24,10 @@ struct KeystrokeInserter: TextInserter {
             }
             down.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
             up.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
+            // The source stamps on whatever is held right now, and a chord already down
+            // for the next dictation would turn this text into ⌃⌥ shortcuts.
+            down.flags = []
+            up.flags = []
             down.post(tap: .cghidEventTap)
             up.post(tap: .cghidEventTap)
             index = end
