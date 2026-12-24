@@ -39,6 +39,50 @@ struct DeterministicCleanupTests {
         #expect(DeterministicCleanup.clean("") == "")
     }
 
+    /// A dot inside a word isn't the end of a sentence, and a digit isn't a letter
+    /// waiting to be capitalized.
+    @Test("Only a terminator followed by a space starts a new sentence", arguments: [
+        ("open example.com and run node.js", "Open example.com and run node.js"),
+        ("version 3.5 is out", "Version 3.5 is out"),
+        ("a citrus fruit, e.g.", "A citrus fruit, e.g."),
+        ("we left. 5 people stayed", "We left. 5 people stayed"),
+        ("he said \"stop.\" then he left", "He said \"stop.\" Then he left"),
+        ("one thing\nanother thing", "One thing\nAnother thing"),
+    ])
+    func capitalizesOnlySentences(input: String, expected: String) {
+        #expect(DeterministicCleanup.clean(input) == expected)
+    }
+
+    @Test("A removed filler takes its punctuation with it", arguments: [
+        ("Um, hello there", "Hello there"),
+        ("I was, um, thinking", "I was, thinking"),
+        ("I think so, um.", "I think so."),
+        ("Um, uh, let me see", "Let me see"),
+        ("It works. Um. Mostly", "It works. Mostly"),
+        ("Hmm. That is odd", "That is odd"),
+        ("Um.", ""),
+    ])
+    func fillerPunctuation(input: String, expected: String) {
+        #expect(DeterministicCleanup.clean(input) == expected)
+    }
+
+    @Test("A filler joined to another word is part of that word", arguments: [
+        ("uh-huh that works", "Uh-huh that works"),
+        ("uh-oh, it broke", "Uh-oh, it broke"),
+    ])
+    func hyphenatedFillers(input: String, expected: String) {
+        #expect(DeterministicCleanup.clean(input) == expected)
+    }
+
+    @Test("A word that starts with a dot keeps the space before it", arguments: [
+        ("the .NET runtime", "The .NET runtime"),
+        ("about .5 percent", "About .5 percent"),
+        ("edit the .env file .", "Edit the .env file."),
+    ])
+    func leadingDotKeepsItsSpace(input: String, expected: String) {
+        #expect(DeterministicCleanup.clean(input) == expected)
+    }
+
     @Test("Formatter protocol conformance returns deterministic id")
     func formatterID() async throws {
         let result = try await DeterministicCleanup().format("um hello", hints: .none)
