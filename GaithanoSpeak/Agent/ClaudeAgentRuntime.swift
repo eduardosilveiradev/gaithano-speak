@@ -569,6 +569,11 @@ private final class TurnProcess: @unchecked Sendable {
         } catch {
             return .finished(status: -1, stderr: "couldn't start the claude CLI: \(error.localizedDescription)")
         }
+        // And once more: a cancel that landed during the launch found nothing to kill.
+        lock.lock()
+        let cancelledDuringLaunch = cancelled
+        lock.unlock()
+        if cancelledDuringLaunch { kill() }
 
         // Polled rather than a single deadline: the window restarts with every line,
         // so a turn that keeps working keeps living, and one that has genuinely hung

@@ -175,6 +175,11 @@ struct ClaudeCodeTalkProvider: TalkProvider {
             } catch {
                 throw TalkError.unreachable("couldn't start the claude CLI: \(error.localizedDescription)")
             }
+            // An Esc that landed before the launch found nothing to kill.
+            lock.lock()
+            let cancelledBeforeLaunch = cancelled
+            lock.unlock()
+            if cancelledBeforeLaunch { kill() }
 
             let killer = DispatchWorkItem { [self] in
                 lock.lock(); timedOut = true; lock.unlock()
