@@ -584,9 +584,11 @@ final class RecordingCoordinator {
                 // (mid-sentence continuations shouldn't capitalize), then compute the
                 // exact leading seam — one space, or none before punctuation.
                 if settings.formattingEnabled && used == .deterministic {
-                    text = TextRepair.lowercaseContinuationIfMidSentence(text, precedingText: hints.precedingText)
+                    text = TextRepair.lowercaseContinuationIfMidSentence(text, precedingText: hints.precedingText,
+                                                                         keeping: hints.vocabulary)
                 }
-                text = TextRepair.joinAtCursor(text, precedingText: hints.precedingText)
+                text = TextRepair.joinAtCursor(text, precedingText: hints.precedingText,
+                                                followingText: hints.followingText)
             } else {
                 // Can't see the field (empty, or an Electron/web app like Claude
                 // Desktop that hides its text): append a trailing space so back-to-

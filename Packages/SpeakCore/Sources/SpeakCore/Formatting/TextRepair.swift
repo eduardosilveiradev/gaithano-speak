@@ -18,8 +18,9 @@ public enum TextRepair {
     public static func removeAccidentalDuplicates(_ text: String) -> String {
         guard !text.isEmpty else { return text }
         let alternation = safeToDedup.map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|")
-        // \b(word)\b <whitespace> \b\1\b  -> first word
-        let pattern = "(?i)\\b(\(alternation))\\b(\\s+)\\b\\1\\b"
+        // \b(word)\b <spaces> \b\1\b  -> first word. Never across a line break: the end
+        // of one line and the start of the next are not a stutter.
+        let pattern = "(?i)\\b(\(alternation))\\b([ \\t]+)\\b\\1\\b"
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
 
         var result = text
@@ -40,6 +41,9 @@ public enum TextRepair {
         ",", ".", ";", ":", "!", "?", ")", "]", "}", "%", "…", "”", "’"
     ]
 
+    /// Characters that open something, so the next word sits tight against them.
+    private static let noSpaceAfter: Set<Character> = ["(", "[", "{", "“", "‘"]
+
     /// Words that stay capitalized even mid-sentence (never lowercased on a merge).
     private static let alwaysCapitalized: Set<String> = [
         "I", "I'm", "I've", "I'll", "I'd", "I’m", "I’ve", "I’ll", "I’d"
@@ -52,17 +56,25 @@ public enum TextRepair {
     /// the field already ends with whitespace, or the new text starts with closing
     /// punctuation. Any leading spaces/tabs the model added are normalized away, so
     /// it's idempotent regardless of how the formatter behaved.
-    public static func joinAtCursor(_ insertion: String, precedingText: String?) -> String {
+    ///
+    /// `followingText` closes the other seam: a word dictated in front of existing text
+    /// gets a trailing space, or it runs into the next one.
+    public static func joinAtCursor(_ insertion: String, precedingText: String?, followingText: String? = nil) -> String {
         // Strip leading spaces/tabs (but keep newlines — "new paragraph" etc.).
         let leadCount = insertion.prefix { $0 == " " || $0 == "\t" }.count
-        let body = String(insertion.dropFirst(leadCount))
+        var body = String(insertion.dropFirst(leadCount))
         guard !body.isEmpty else { return "" }
+
+        if let next = followingText?.first, next.isLetter || next.isNumber,
+           let last = body.last, !last.isWhitespace {
+            body += " "
+        }
 
         // Nothing before the cursor → no leading space (start of a field).
         guard let preceding = precedingText, !preceding.isEmpty else { return body }
 
         // Field already ends with whitespace → separator is already there.
-        if let last = preceding.last, last.isWhitespace { return body }
+        if let last = preceding.last, last.isWhitespace || noSpaceAfter.contains(last) { return body }
 
         // Glue tight when the new text begins on a new line or with closing punct.
         if let first = body.first {
@@ -75,9 +87,11 @@ public enum TextRepair {
     /// When the text before the cursor ends mid-sentence (no terminal `.`/`!`/`?`
     /// and not a line break), lowercase the first word of `insertion` so the two
     /// halves read as one sentence — the accidental-split case. Skips words that
-    /// stay capitalized ("I", contractions) and all-caps acronyms (NASA, API).
+    /// stay capitalized ("I", contractions), all-caps acronyms (NASA, API), words with
+    /// a capital inside (GitHub), and `terms`, the user's dictionary spellings.
     /// Used on the deterministic path; the model handles this itself when it runs.
-    public static func lowercaseContinuationIfMidSentence(_ insertion: String, precedingText: String?) -> String {
+    public static func lowercaseContinuationIfMidSentence(_ insertion: String, precedingText: String?,
+                                                          keeping terms: [String] = []) -> String {
         guard let preceding = precedingText,
               let lastNonWS = preceding.reversed().first(where: { !$0.isWhitespace }) else {
             return insertion
@@ -94,7 +108,12 @@ public enum TextRepair {
         let wordEnd = insertion[firstLetterIdx...].firstIndex { !($0.isLetter || $0 == "'" || $0 == "’") } ?? insertion.endIndex
         let word = String(insertion[firstLetterIdx..<wordEnd])
         if alwaysCapitalized.contains(word) { return insertion }
-        if word.count > 1 && word == word.uppercased() { return insertion } // acronym
+        if word.dropFirst().contains(where: \.isUppercase) { return insertion } // NASA, GitHub
+        let rest = insertion[firstLetterIdx...]
+        for term in terms where !term.isEmpty && rest.hasPrefix(term) {
+            let next = rest.dropFirst(term.count).first
+            if next.map({ $0.isLetter || $0.isNumber }) != true { return insertion }
+        }
 
         return String(insertion[..<firstLetterIdx])
             + firstChar.lowercased()

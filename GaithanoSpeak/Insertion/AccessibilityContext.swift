@@ -148,17 +148,8 @@ enum AccessibilityContext {
             return Context(precedingText: String(text.suffix(window)), followingText: nil)
         }
 
-        let location = max(0, min(cfRange.location, text.count))
-        let chars = Array(text)
-        let precedingStart = max(0, location - window)
-        let preceding = String(chars[precedingStart..<location])
-        let followingEnd = min(chars.count, location + window)
-        let following = location < chars.count ? String(chars[location..<followingEnd]) : nil
-
-        return Context(
-            precedingText: preceding.isEmpty ? nil : preceding,
-            followingText: (following?.isEmpty ?? true) ? nil : following
-        )
+        let sides = CursorContext.split(text, location: cfRange.location, length: cfRange.length, window: window)
+        return Context(precedingText: sides.preceding, followingText: sides.following)
     }
 
     /// Text the user currently has selected in the focused element, or nil if there

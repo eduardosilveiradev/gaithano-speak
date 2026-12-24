@@ -161,6 +161,12 @@ struct TextRepairTests {
         #expect(TextRepair.removeAccidentalDuplicates("I know that that works") == "I know that that works")
     }
 
+    /// Two list items that end and start with the same word are two lines, not a stutter.
+    @Test("A repeat across a line break is not a duplicate")
+    func repeatAcrossLines() {
+        #expect(TextRepair.removeAccidentalDuplicates("log in\nIn the morning, call") == "log in\nIn the morning, call")
+    }
+
     @Test("Does not touch distinct adjacent words")
     func distinctWords() {
         #expect(TextRepair.removeAccidentalDuplicates("the cat sat") == "the cat sat")
@@ -201,6 +207,22 @@ struct CursorMergeTests {
         #expect(TextRepair.joinAtCursor("? really", precedingText: "you think so") == "? really")
     }
 
+    @Test("No space after an opening bracket or quote")
+    func gluesAfterOpeners() {
+        #expect(TextRepair.joinAtCursor("see below", precedingText: "Results (") == "see below")
+        #expect(TextRepair.joinAtCursor("hello", precedingText: "She said “") == "hello")
+    }
+
+    @Test("Dictating before existing text keeps a space after the insertion")
+    func spaceBeforeFollowingText() {
+        #expect(TextRepair.joinAtCursor("big", precedingText: "Hello ", followingText: "world") == "big ")
+        #expect(TextRepair.joinAtCursor("Hello", precedingText: nil, followingText: "world") == "Hello ")
+        // The seam is already there, or punctuation closes it.
+        #expect(TextRepair.joinAtCursor("big", precedingText: "Hello ", followingText: " world") == "big")
+        #expect(TextRepair.joinAtCursor("there", precedingText: "Hello ", followingText: ", world") == "there")
+        #expect(TextRepair.joinAtCursor("there", precedingText: "Hello ", followingText: nil) == "there")
+    }
+
     @Test("Keeps newline starts without a leading space")
     func keepsNewline() {
         #expect(TextRepair.joinAtCursor("\nNew point", precedingText: "First point") == "\nNew point")
@@ -218,6 +240,40 @@ struct CursorMergeTests {
         #expect(TextRepair.appendSeparatorSpace("already ") == "already ")
         #expect(TextRepair.appendSeparatorSpace("line\n") == "line\n")
         #expect(TextRepair.appendSeparatorSpace("") == "")
+    }
+}
+
+@Suite("Text around the cursor")
+struct CursorContextTests {
+
+    /// Accessibility reports the caret in UTF-16 units, where an emoji counts for two.
+    @Test("An emoji before the cursor doesn't shift the split")
+    func emojiBeforeCursor() {
+        let text = "👍👍👍 hello world"
+        let cursor = "👍👍👍 hello".utf16.count
+        let context = CursorContext.split(text, location: cursor, length: 0, window: 100)
+        #expect(context.preceding == "👍👍👍 hello")
+        #expect(context.following == " world")
+    }
+
+    /// Typing replaces the selection, so it is on neither side of the cursor.
+    @Test("Selected text is not the following text")
+    func selectionIsNeither() {
+        let context = CursorContext.split("say hello world", location: 4, length: 5, window: 100)
+        #expect(context.preceding == "say ")
+        #expect(context.following == " world")
+        let all = CursorContext.split("hello", location: 0, length: 5, window: 100)
+        #expect(all.preceding == nil)
+        #expect(all.following == nil)
+    }
+
+    @Test("Each side is capped, and a range outside the text is clamped")
+    func bounds() {
+        let context = CursorContext.split("abcdefgh", location: 4, length: 0, window: 2)
+        #expect(context.preceding == "cd")
+        #expect(context.following == "ef")
+        #expect(CursorContext.split("abc", location: 99, length: 5, window: 10).preceding == "abc")
+        #expect(CursorContext.split("abc", location: -1, length: .max, window: 10).following == nil)
     }
 }
 
@@ -298,6 +354,23 @@ struct ContinuationCasingTests {
     func keepsAcronym() {
         #expect(TextRepair.lowercaseContinuationIfMidSentence("NASA confirmed it", precedingText: "according to")
                 == "NASA confirmed it")
+    }
+
+    @Test("Keeps a word whose capitals are its spelling")
+    func keepsMixedCase() {
+        #expect(TextRepair.lowercaseContinuationIfMidSentence("GitHub is down", precedingText: "I think")
+                == "GitHub is down")
+        #expect(TextRepair.lowercaseContinuationIfMidSentence("Mostly fine", precedingText: "it is")
+                == "mostly fine")
+    }
+
+    @Test("Keeps the user's own dictionary spelling")
+    func keepsDictionaryTerms() {
+        #expect(TextRepair.lowercaseContinuationIfMidSentence("Gaithano is ready", precedingText: "I think",
+                                                              keeping: ["Gaithano"]) == "Gaithano is ready")
+        // A term that merely starts the same way doesn't protect the word.
+        #expect(TextRepair.lowercaseContinuationIfMidSentence("Mayor said so", precedingText: "I think",
+                                                              keeping: ["May"]) == "mayor said so")
     }
 
     @Test("No preceding text leaves casing untouched")
