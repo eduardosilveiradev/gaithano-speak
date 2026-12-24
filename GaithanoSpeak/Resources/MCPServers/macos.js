@@ -468,7 +468,7 @@ function run(argv) {
   post($.kCGEventLeftMouseDown); delay(0.05);
   post($.kCGEventLeftMouseUp); delay(0.05);
   $.CGWarpMouseCursorPosition({x: home.x, y: home.y});
-}`, String(globalX), String(globalY)], 10000);
+}`, "--", String(globalX), String(globalY)], 10000);   // `--`: a display to the left has negative x
       return text(`Clicked (${px}, ${py}) on display ${screen.index}`);
     },
   },
