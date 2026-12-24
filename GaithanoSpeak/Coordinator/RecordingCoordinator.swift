@@ -385,6 +385,26 @@ final class RecordingCoordinator {
         recordingStartedAt = Date()
         captureFrontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         agentKeyed = false
+        // A circle from a handoff that was cancelled must not reach the next agent.
+        handoffRegion = nil
+        // The microphone before anything that asks another app a question: each of those
+        // can wait 0.25s on a busy app, and the user is already talking.
+        do {
+            try recorder.start()
+        } catch {
+            Log.audio.error("Failed to start capture: \(error.localizedDescription, privacy: .public)")
+            send(.transcriptFailed)
+            return
+        }
+        // Pump audio levels into the observable for the waveform.
+        let stream = recorder.levels
+        levelTask = Task { @MainActor [weak self] in
+            for await level in stream {
+                self?.audioLevel = level
+            }
+            self?.audioLevel = 0
+        }
+        maxDurationTask = delay(timings.maxDuration) { [weak self] in self?.send(.maxDurationReached) }
         capturePlace = AccessibilityContext.frontmostPlace()
         // Warm the formatting model NOW, while the user is still speaking, so the
         // on-device LLM is hot (sub-second) by the time we have a transcript instead
@@ -406,22 +426,6 @@ final class RecordingCoordinator {
         if settings.pauseAudioWhileListening {
             media.beginMonitoring()
         }
-        do {
-            try recorder.start()
-        } catch {
-            Log.audio.error("Failed to start capture: \(error.localizedDescription, privacy: .public)")
-            send(.transcriptFailed)
-            return
-        }
-        // Pump audio levels into the observable for the waveform.
-        let stream = recorder.levels
-        levelTask = Task { @MainActor [weak self] in
-            for await level in stream {
-                self?.audioLevel = level
-            }
-            self?.audioLevel = 0
-        }
-        maxDurationTask = delay(timings.maxDuration) { [weak self] in self?.send(.maxDurationReached) }
     }
 
     private func stopCapture(discard: Bool) {
@@ -719,9 +723,6 @@ final class RecordingCoordinator {
         // If the screenshot is still being captured, wait for it — but never let a
         // stuck capture hold the answer hostage.
         let pendingContext = contextTask
-        let thread = TalkPromptBuilder.thread(priorTurns: talkThread,
-                                              question: question,
-                                              context: talkContext)
         let settings = self.settings
         let credentials = self.credentials
         let localTalk = self.localTalk
@@ -731,8 +732,11 @@ final class RecordingCoordinator {
             _ = await pendingContext?.value
             if Task.isCancelled { return }
 
-            // Re-read: the capture task may have landed since `thread` was built.
+            // Only now: the capture task is what puts the circled text in the context.
             let context = self.talkContext
+            let thread = TalkPromptBuilder.thread(priorTurns: self.talkThread,
+                                                  question: question,
+                                                  context: context)
 
             // The user circled something and there's no picture of it. Answering
             // anyway gets "I can't see anything" at best and a confident guess at
@@ -959,10 +963,13 @@ final class RecordingCoordinator {
         }
     }
 
-    /// Insert the answer at the cursor (⌘⏎), then dismiss the panel.
+    /// Dismiss the panel and insert the answer at the cursor (⌘⏎).
     private func insertAnswerAtCursor() {
         let text = answerText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        // Dismissed before the paste, not after: a paste takes a quarter of a second, and
+        // an Esc sent at the end of it would cancel a recording started meanwhile.
+        send(.escPressed)
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -971,7 +978,6 @@ final class RecordingCoordinator {
                 Log.insert.error("Answer insert failed: \(error.localizedDescription, privacy: .public)")
                 SmartInserter.copyToClipboard(text)
             }
-            self.send(.escPressed)
         }
     }
 
