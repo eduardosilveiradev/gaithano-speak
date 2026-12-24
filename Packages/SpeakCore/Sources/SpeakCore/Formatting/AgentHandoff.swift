@@ -13,11 +13,11 @@ public enum AgentHandoff {
     /// when the utterance opens by addressing an agent. The model can't be trusted
     /// with this inside a chat composer — measured, Haiku typed that exact command
     /// 4 of 4 and handed off "fix the failing test…" 4 of 4 — so saying the word is
-    /// a deterministic way in. "Agents should…" doesn't match, and a bare "agent"
+    /// a deterministic way in. "Agents should…" and "Agent-based…" don't match, and a bare "agent"
     /// with fewer than two words after it is just dictation.
     public static func spokenRequest(in text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let match = trimmed.prefixMatch(of: /(?:hey[\s,]+)?agent\b[\s,:.!\-]*/.ignoresCase()) else { return nil }
+        guard let match = trimmed.prefixMatch(of: /(?:hey[\s,]+)?agent\b(?!-\w)[\s,:.!\-]*/.ignoresCase()) else { return nil }
         let rest = trimmed[match.range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
         guard rest.split(whereSeparator: \.isWhitespace).count >= 2 else { return nil }
         return rest.prefix(1).uppercased() + rest.dropFirst()

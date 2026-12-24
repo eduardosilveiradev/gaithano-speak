@@ -66,6 +66,10 @@ public struct ClaudeCodeStreamParser: Sendable {
         case "result":
             switch StreamChunkParser.claudeCodeResult(fromJSONLine: line) {
             case let .answer(text): return [.responseFinished(text)]
+            // Done, with nothing left to say. Calling that a failure would send the user
+            // back to ask for an action that has already happened.
+            case .failed where json["subtype"] as? String == "success" && json["is_error"] as? Bool != true:
+                return [.responseFinished("")]
             case let .failed(reason): return [.failed(reason)]
             case nil: return []
             }

@@ -259,6 +259,14 @@ public struct DictationStateMachine: Sendable {
     /// The request waiting out the handoff window, so the card can show it. Nil
     /// outside `.processing(.handingOff)`.
     public private(set) var handoffTask: String?
+    /// The text being inserted went to the clipboard because of secure input, so the
+    /// user has to be told where it is.
+    private var insertingViaClipboard = false
+
+    /// Where the machine rests when nothing is going on. Every way out of an utterance
+    /// ends here: `secureInputChanged` only arrives on a change, so an exit to `.idle`
+    /// while a password field has the focus would leave the hotkey armed in it.
+    private var restingState: DictationState { secureInputActive ? .blockedSecureInput : .idle }
 
     public init(state: DictationState = .idle,
                 secureInputActive: Bool = false,
@@ -389,7 +397,7 @@ public struct DictationStateMachine: Sendable {
             // Silently abandon and let the combo through — no sound, no overlay.
             // An open answer stays open; using a shortcut while reading shouldn't
             // dismiss what you're reading.
-            state = hasAnswer ? .answerPresented : .idle
+            state = hasAnswer ? .answerPresented : restingState
             return [.stopCaptureDiscard, .passThroughModifier]
 
         case (.locked, .optionDown):
@@ -399,12 +407,18 @@ public struct DictationStateMachine: Sendable {
 
         case (_, .escPressed):
             // Backing out of a follow-up returns to the answer rather than idle.
-            state = hasAnswer ? .answerPresented : .idle
+            state = hasAnswer ? .answerPresented : restingState
             return [.stopCaptureDiscard]
 
         case (_, .maxDurationReached):
             state = .processing(.transcribing)
             return [.stopCapture, .playStopSound]
+
+        case (_, .transcriptFailed):
+            // The microphone never opened. Staying in `.recording` would show a live
+            // waveform while the user talks to nothing.
+            state = .notice(.error("Couldn't start the microphone"))
+            return [.stopCaptureDiscard] + dismissAnswer() + [.scheduleNoticeDismiss, .endTalkThread]
 
         default:
             return []
@@ -424,7 +438,7 @@ public struct DictationStateMachine: Sendable {
             state = .processing(.transcribing)
             return [.stopCapture]
         case .escPressed:
-            state = hasAnswer ? .answerPresented : .idle
+            state = hasAnswer ? .answerPresented : restingState
             return [.stopCaptureDiscard]
         case .maxDurationReached:
             state = .processing(.transcribing)
@@ -459,12 +473,12 @@ public struct DictationStateMachine: Sendable {
         case .handoffDelayElapsed where phase == .handingOff:
             let task = handoffTask
             handoffTask = nil
-            state = secureInputActive ? .blockedSecureInput : .idle
+            state = restingState
             return task.map { [.runAgent($0)] } ?? []
 
         case .escPressed where phase == .handingOff:
             handoffTask = nil
-            state = secureInputActive ? .blockedSecureInput : .idle
+            state = restingState
             return [.cancelHandoffDelay]
 
         case .typeInsteadRequested where phase == .handingOff:
@@ -473,10 +487,15 @@ public struct DictationStateMachine: Sendable {
             state = .processing(.formatting)
             return [.cancelHandoffDelay, .formatWithoutModel(task)]
 
+        case .escPressed where phase == .inserting && mode != .handoff:
+            // Too late: the keystrokes are already on their way. Let it finish, so the
+            // text the user can see is also in history.
+            return []
+
         case .escPressed:
             // Cancelling mid-answer tears down the panel and the conversation.
             if phase == .answering {
-                state = .idle
+                state = restingState
                 return [.cancelWork] + dismissAnswer() + [.endTalkThread]
             }
             // Cancelling while transcribing a follow-up abandons only that question;
@@ -485,7 +504,7 @@ public struct DictationStateMachine: Sendable {
                 state = .answerPresented
                 return [.cancelWork]
             }
-            state = .idle
+            state = restingState
             return [.cancelWork]
 
         case let .captureFinished(hasSpeech) where phase == .transcribing:
@@ -548,19 +567,26 @@ public struct DictationStateMachine: Sendable {
 
         case let .formatReady(text) where phase == .formatting:
             state = .processing(.inserting)
-            return [.insert(text, viaClipboard: secureInputActive)]
+            insertingViaClipboard = secureInputActive
+            return [.insert(text, viaClipboard: insertingViaClipboard)]
 
         case .insertFinished where phase == .inserting:
-            state = .idle
+            if insertingViaClipboard {
+                insertingViaClipboard = false
+                state = .notice(.copiedToClipboard(reason: "A password field has the focus, so it's on your clipboard"))
+                return [.persist, .scheduleNoticeDismiss]
+            }
+            state = restingState
             return [.persist]
 
         case .insertFailed where phase == .inserting:
             state = .notice(.error("Couldn't insert — text copied to clipboard"))
-            return [.rescueToClipboard, .scheduleNoticeDismiss]
+            insertingViaClipboard = false
+            return [.rescueToClipboard, .scheduleNoticeDismiss, .persist]
 
         case let .handoffFailed(reason) where phase == .inserting:
             state = .notice(.error("\(reason) — text copied to clipboard"))
-            return [.rescueToClipboard, .scheduleNoticeDismiss]
+            return [.rescueToClipboard, .scheduleNoticeDismiss, .persist]
 
         default:
             return []
@@ -585,7 +611,7 @@ public struct DictationStateMachine: Sendable {
     private mutating func handleAnswerPresented(_ event: DictationEvent) -> [Effect] {
         switch event {
         case .escPressed:
-            state = secureInputActive ? .blockedSecureInput : .idle
+            state = restingState
             return dismissAnswer() + [.endTalkThread]
 
         case .optionDown where !secureInputActive:
@@ -604,7 +630,7 @@ public struct DictationStateMachine: Sendable {
     private mutating func handleNotice(_ event: DictationEvent) -> [Effect] {
         switch event {
         case .noticeExpired:
-            state = secureInputActive ? .blockedSecureInput : .idle
+            state = restingState
             return []
         case .optionDown where !secureInputActive:
             // Start a new (provisional) dictation, dismissing the notice.

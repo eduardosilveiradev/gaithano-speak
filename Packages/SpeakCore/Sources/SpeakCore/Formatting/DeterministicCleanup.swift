@@ -19,17 +19,21 @@ public struct DeterministicCleanup: TextFormatter {
     public static func clean(_ input: String) -> String {
         var text = input
 
-        // Remove standalone filler words (case-insensitive, whole word).
-        for filler in fillers {
-            let pattern = "(?<![\\p{L}\\p{N}])" + NSRegularExpression.escapedPattern(for: filler) + "(?![\\p{L}\\p{N}])"
-            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
-                let range = NSRange(text.startIndex..<text.endIndex, in: text)
-                text = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "")
-            }
-        }
+        // Remove standalone filler words (case-insensitive, whole word). "uh-huh" is a
+        // word of its own, not a filler with something after it.
+        let filler = "(?<![\\p{L}\\p{N}])(?<![\\p{L}\\p{N}][-'’])"
+            + "(?:" + fillers.sorted().map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|") + ")"
+            + "(?![\\p{L}\\p{N}]|[-'’][\\p{L}\\p{N}])"
+        let run = "\(filler)(?:[ \\t,]+\(filler))*"
+        // The punctuation around a filler belongs to it, or it is left behind: ", hello".
+        // Said as its own sentence, then at the end of a clause, then anywhere else.
+        text = replaceRegex(text, "(?i)(^|[.!?…]\\s+|\\n)\(run)[ \\t]*[.!?…]+[ \\t]*", "$1")
+        text = replaceRegex(text, "(?i)[ \\t,]*\(run)(?=[ \\t]*(?:[.!?;:…\\n]|$))", "")
+        text = replaceRegex(text, "(?i)\(run)[ \\t]*,?", "")
 
-        // Tighten spacing before punctuation: " ," -> ","
-        text = replaceRegex(text, #"\s+([,.!?;:])"#, "$1")
+        // Tighten spacing before punctuation: " ," -> ",". A dot with a word right after
+        // it is the start of that word (".NET", ".5"), not the end of the last one.
+        text = replaceRegex(text, #"\s+([,!?;:]|\.(?![\p{L}\p{N}]))"#, "$1")
         // Collapse runs of whitespace.
         text = replaceRegex(text, #"[ \t]{2,}"#, " ")
         // Trim spaces around newlines.
@@ -41,21 +45,27 @@ public struct DeterministicCleanup: TextFormatter {
     }
 
     /// Capitalize the first letter of the text and the first letter after a
-    /// sentence terminator.
+    /// sentence terminator. A terminator only ends a sentence when a space follows it;
+    /// otherwise "node.js" and "3.5" would each start a new one.
     static func capitalizeSentences(_ input: String) -> String {
         guard !input.isEmpty else { return input }
         var result = ""
         result.reserveCapacity(input.count)
         var capitalizeNext = true
+        var terminated = false
         for char in input {
             if capitalizeNext, char.isLetter {
                 result.append(contentsOf: String(char).uppercased())
-                capitalizeNext = false
             } else {
                 result.append(char)
-                if char == "." || char == "!" || char == "?" || char == "\n" {
-                    capitalizeNext = true
-                }
+            }
+            if char.isLetter || char.isNumber {
+                capitalizeNext = false
+                terminated = false
+            } else if char == "." || char == "!" || char == "?" {
+                terminated = true
+            } else if char == "\n" || (terminated && char.isWhitespace) {
+                capitalizeNext = true
             }
         }
         return result

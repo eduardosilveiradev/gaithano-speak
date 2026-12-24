@@ -73,12 +73,6 @@ final class ClaudeAgentRuntime {
     /// before emitting, so a process killed mid-line cannot append a stale step to the
     /// request that replaced it.
     private var generation = 0
-    /// Escalation outcomes by tool-call id. The request reaches this class twice — once
-    /// as a tool call the control MCP server has to answer, once as a `tool_use` line
-    /// on stdout — and the two race. Keyed by id so whichever arrives first moves the
-    /// ladder and the other reads the same answer back rather than climbing a second
-    /// rung on one request.
-    private var escalations: [String: AgentModelRouter.Outcome] = [:]
     private var pendingEscalation: (tier: AgentModelTier, reason: String)?
     private let scratch: URL
 
@@ -104,7 +98,6 @@ final class ClaudeAgentRuntime {
 
         router.beginRequest()
         tier = router.tier
-        escalations = [:]
         pendingEscalation = nil
         isRunning = true
         conversation.touch(at: Date())
@@ -141,17 +134,14 @@ final class ClaudeAgentRuntime {
     ///
     /// The server is a thin shell on purpose: the ladder lives here, in the one object
     /// that also owns the session it has to resume, so there is no second place that
-    /// can decide which model is running. `callID` is the `tool_use` id, which is what
-    /// makes this safe to call alongside the same request arriving on stdout.
-    func escalationAcknowledgement(callID: String, reason: String) -> String {
-        AgentModelRouter.acknowledgement(for: recordEscalation(callID: callID, reason: reason))
+    /// can decide which model is running. The same request also arrives on stdout; the
+    /// router gives both the one answer.
+    func escalationAcknowledgement(reason: String) -> String {
+        AgentModelRouter.acknowledgement(for: recordEscalation(reason: reason))
     }
 
-    @discardableResult
-    private func recordEscalation(callID: String, reason: String) -> AgentModelRouter.Outcome {
-        if let already = escalations[callID] { return already }
-        let outcome = router.escalate(reason: reason)
-        escalations[callID] = outcome
+    private func recordEscalation(reason: String) -> AgentModelRouter.Outcome {
+        let outcome = router.requestEscalation(reason: reason)
         if case let .escalated(_, to, cleaned) = outcome {
             pendingEscalation = (to, cleaned)
         }
@@ -190,6 +180,7 @@ final class ClaudeAgentRuntime {
                 }
                 tier = to
                 pendingEscalation = nil
+                router.beginTurn()
                 emit(.escalated(to: to, reason: reason))
                 emit(.phase(.thinking))
                 prompt = AgentModelRouter.continuationPrompt(reason: reason)
@@ -250,8 +241,7 @@ final class ClaudeAgentRuntime {
                 if case let .step(step) = event,
                    let call = step.call,
                    let reason = AgentModelRouter.escalationReason(in: call),
-                   escalations[call.id] == nil,
-                   case let .atCeiling(top) = recordEscalation(callID: call.id, reason: reason) {
+                   case let .atCeiling(top) = recordEscalation(reason: reason) {
                     // The control server tells the model the same thing, but if that
                     // server is missing the user would otherwise watch the run carry
                     // on with no explanation of why the model stayed put.
@@ -321,7 +311,6 @@ final class ClaudeAgentRuntime {
         expiry = nil
         conversation = AgentConversation(lastActivityAt: .distantPast)
         parser = ClaudeCodeStreamParser()
-        escalations = [:]
         pendingEscalation = nil
         router.beginRequest()
         tier = router.tier
@@ -580,6 +569,11 @@ private final class TurnProcess: @unchecked Sendable {
         } catch {
             return .finished(status: -1, stderr: "couldn't start the claude CLI: \(error.localizedDescription)")
         }
+        // And once more: a cancel that landed during the launch found nothing to kill.
+        lock.lock()
+        let cancelledDuringLaunch = cancelled
+        lock.unlock()
+        if cancelledDuringLaunch { kill() }
 
         // Polled rather than a single deadline: the window restarts with every line,
         // so a turn that keeps working keeps living, and one that has genuinely hung

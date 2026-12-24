@@ -38,6 +38,28 @@ struct AgentModelRouterTests {
         #expect(router.tier == .sonnet)
     }
 
+    /// One `escalate_model` call reaches the app twice: from the control server and from
+    /// the CLI's own stream. They carry different ids, so counting by id climbed two
+    /// rungs and a run went from Sonnet straight to Fable.
+    @Test("The same request arriving twice climbs one rung")
+    func oneRungPerTurn() {
+        var router = AgentModelRouter()
+        let first = router.requestEscalation(reason: "lots of steps")
+        #expect(router.requestEscalation(reason: "lots of steps") == first)
+        #expect(router.tier == .opus)
+
+        // The next model's own request is a new one, and gets its own answer.
+        router.beginTurn()
+        #expect(router.requestEscalation(reason: "still stuck")
+                == .escalated(from: .opus, to: .fable, reason: "still stuck"))
+        router.beginTurn()
+        #expect(router.requestEscalation(reason: "help") == .atCeiling(.fable))
+
+        router.beginRequest()
+        #expect(router.requestEscalation(reason: "new task")
+                == .escalated(from: .sonnet, to: .opus, reason: "new task"))
+    }
+
     @Test("nextTier walks the ladder and ends")
     func nextTier() {
         #expect(AgentModelRouter.nextTier(above: .sonnet) == .opus)
@@ -311,6 +333,23 @@ struct ClaudeCodeStreamParserTests {
         // The CLI exits 0 on a failed turn and reports it in the body.
         let bad = #"{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"s","result":"usage limit reached"}"#
         #expect(parser.parse(line: bad) == [.failed("usage limit reached")])
+    }
+
+    /// A model that has done the job can end its turn without another word. Reported as
+    /// a failure, it tells the user to ask again, and the action happens twice.
+    @Test("A run that succeeds without a closing sentence is finished, not failed")
+    func silentSuccessIsFinished() {
+        var parser = ClaudeCodeStreamParser()
+        var transcript = AgentTranscript()
+        transcript.apply(.requestStarted("open Safari"))
+        let stream = [initLine, toolUse(), toolResult(),
+                      #"{"type":"result","subtype":"success","is_error":false,"session_id":"sess-1","result":""}"#]
+        for event in parser.parse(lines: stream) { transcript.apply(event) }
+        #expect(transcript.phase == .finished)
+
+        // Running out of turns also comes back empty and unflagged, and is not a success.
+        let cut = #"{"type":"result","subtype":"error_max_turns","is_error":false,"session_id":"s","result":""}"#
+        #expect(parser.parse(line: cut) == [.failed("error_max_turns")])
     }
 
     /// A parser that throws on one odd line turns a cosmetic CLI change into an

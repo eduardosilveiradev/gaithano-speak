@@ -99,13 +99,13 @@ It is small. Requirements:
 3. On a call, return the text from:
 
    ```swift
-   await runtime.escalationAcknowledgement(callID: <tool_use id>, reason: <arguments.reason>)
+   await runtime.escalationAcknowledgement(reason: <arguments.reason>)
    ```
 
-   That method owns the ladder and is idempotent per `callID`, which matters: the same
+   That method owns the ladder and answers a turn once, which matters: the same
    escalation reaches the runtime twice — once through the server, once as a `tool_use`
-   line on stdout — and the two race. Whichever arrives first moves the ladder; the
-   other reads back the same answer instead of climbing a second rung.
+   line on stdout — and the two race under different ids. Whichever arrives first moves
+   the ladder; the other reads back the same answer instead of climbing a second rung.
 4. If the call cannot be routed to the runtime, return
    `"Escalation unavailable — continue the request yourself."` Never return an error:
    a model that thinks help is coming stops working.

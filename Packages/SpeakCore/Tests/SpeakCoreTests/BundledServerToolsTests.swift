@@ -92,4 +92,10 @@ struct BundledServerToolsTests {
             #expect(!source.contains("shell: true"), "\(file) enables a shell")
         }
     }
+    /// A display left of or above the main one has negative coordinates, and `osascript`
+    /// reads a leading dash as one of its own flags unless `--` comes first.
+    @Test("A click's coordinates can be negative")
+    func clickArgumentsAreNotFlags() throws {
+        #expect(try Self.serverSource("macos.js").contains(#""--", String(globalX), String(globalY)"#))
+    }
 }

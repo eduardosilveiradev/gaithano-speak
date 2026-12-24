@@ -69,6 +69,10 @@ struct LocalServerFormatter {
               let content = message["content"] as? String else {
             throw FormattingError.underlying("unparseable local server response")
         }
+        // Cut off at `max_tokens`: typing it would drop the end of the dictation.
+        guard choices.first?["finish_reason"] as? String != "length" else {
+            throw FormattingError.underlying("local server reply was cut off")
+        }
 
         // Reasoning models (Qwen3, DeepSeek-R1) prepend a <think> scratchpad — drop it.
         let cleaned = TextRepair.stripReasoningTags(content)

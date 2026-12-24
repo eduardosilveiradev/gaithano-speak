@@ -1,6 +1,6 @@
 # Gaithano Speak — Manual Verification Checklist
 
-Automated tests cover the pure logic (`swift test` in `Packages/SpeakCore`, 346 tests).
+Automated tests cover the pure logic (`swift test` in `Packages/SpeakCore`, 376 tests).
 Everything below needs a human because it touches TCC, the event tap, the
 pasteboard, and cross-app focus — none of which CI can honestly exercise.
 
@@ -37,6 +37,19 @@ pasteboard, and cross-app focus — none of which CI can honestly exercise.
 - [ ] Copy something distinctive first, dictate, then ⌘V elsewhere → your original clipboard is restored
 - [ ] Turn Apple Intelligence off in System Settings → dictation still inserts (deterministic fallback), no stall
 - [ ] Say nothing during a hold → "No speech detected" notice, nothing inserted
+
+## Recording stability
+Fixed and tested on Linux only, against stand-ins for Apple's frameworks. None of this has run on a Mac yet.
+- [ ] Relaunch and dictate at once, before the menu says the model is ready → the words are typed when it finishes loading
+- [ ] Hold, say only "yes", release → "Yes" is typed, not "Transcription failed"
+- [ ] Connect or disconnect a headset halfway through a sentence → both halves are typed
+- [ ] Turn off or unplug every microphone, then hold → a notice says the microphone couldn't start; no moving waveform
+- [ ] Press Esc while a long dictation is being typed → it finishes, and it is in History
+- [ ] Click into a password field halfway through a sentence → the notice says the text is on the clipboard
+- [ ] With an approval waiting and the pointer over the dock, dictate a short word → it is typed and the approval stays unanswered
+- [ ] While dictating, let an agent press Escape in another app → the dictation carries on
+- [ ] Stop an agent in the middle of a click → the app keeps running
+- [ ] An agent clicks on a display to the left of the main one → the click lands
 
 ## Claude CLI formatter
 Only reachable by launching the built `.app` — a GUI process gets launchd's bare PATH

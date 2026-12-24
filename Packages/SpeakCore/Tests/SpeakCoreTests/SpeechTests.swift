@@ -39,6 +39,12 @@ struct SpeechTextTests {
         #expect(spoken == "Try:")
     }
 
+    @Test("Code fenced on a single line doesn't silence the rest")
+    func singleLineFence() {
+        #expect(SpeechText.spoken(from: "```ls -la```\nThat lists every file.", limit: 600)
+                == "That lists every file.")
+    }
+
     @Test("An answer that is only code says nothing at all")
     func onlyCode() {
         #expect(SpeechText.spoken(from: "```\nls -la\n```", limit: 600) == nil)

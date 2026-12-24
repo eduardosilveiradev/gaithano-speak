@@ -8,38 +8,51 @@ actor FluidAudioEngine: TranscriptionEngine {
     nonisolated let id: EngineID = .parakeet
 
     private var manager: AsrManager?
-    private var loaded = false
+    /// The load in flight, shared by the launch-time `prepare` and any dictation that
+    /// arrives before it is done.
+    private var loading: Task<AsrManager, Error>?
 
-    var isReady: Bool { loaded }
+    var isReady: Bool { manager != nil }
 
     func prepare(progress: @Sendable @escaping (Double) -> Void) async throws {
-        if loaded { progress(1); return }
-        Log.engine.info("Loading Parakeet models…")
         progress(0.05)
-        let models = try await AsrModels.downloadAndLoad(version: .v3)
-        progress(0.8)
-        let manager = AsrManager(config: .default)
-        try await manager.loadModels(models)
-        self.manager = manager
-        self.loaded = true
+        _ = try await loadedManager()
         progress(1)
-        Log.engine.info("Parakeet ready")
+    }
+
+    /// Waits for the model rather than failing without it: the words are already
+    /// recorded, and an error here throws them away. A load that failed is tried again
+    /// by the next caller.
+    private func loadedManager() async throws -> AsrManager {
+        if let manager { return manager }
+        let task = loading ?? Task {
+            Log.engine.info("Loading Parakeet models…")
+            let models = try await AsrModels.downloadAndLoad(version: .v3)
+            let manager = AsrManager(config: .default)
+            try await manager.loadModels(models)
+            Log.engine.info("Parakeet ready")
+            return manager
+        }
+        loading = task
+        defer { if loading == task { loading = nil } }
+        let loaded = try await task.value
+        manager = loaded
+        return loaded
     }
 
     func transcribe(_ samples: [Float], sampleRate: Int) async throws -> Transcript {
-        guard let manager else { throw TranscriptionEngineError.notReady }
+        let manager = try await loadedManager()
         let signpost = Log.signposter
         let state = signpost.beginInterval("asr")
         defer { signpost.endInterval("asr", state) }
 
         // Fresh decoder state per utterance (non-streaming push-to-talk).
         var decoderState = try TdtDecoderState()
-        let result = try await manager.transcribe(samples, decoderState: &decoderState)
+        // Parakeet refuses clips under 300 ms, and a trimmed "yes" can be shorter than
+        // that. Half a second of tail silence costs nothing and keeps the word.
+        let padded = samples + [Float](repeating: 0, count: max(0, sampleRate / 2 - samples.count))
+        let result = try await manager.transcribe(padded, decoderState: &decoderState)
         let duration = Double(samples.count) / Double(sampleRate)
         return Transcript(text: result.text, audioDuration: duration, language: nil)
     }
-}
-
-enum TranscriptionEngineError: Error {
-    case notReady
 }

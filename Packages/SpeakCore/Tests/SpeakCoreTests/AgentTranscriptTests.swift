@@ -115,6 +115,25 @@ struct AgentTranscriptTests {
         #expect(!t.allowAllForRun)
     }
 
+    /// The call runs the moment it is answered. Left at `.awaitingApproval`, the dock
+    /// kept saying the run needed the user for as long as the action took.
+    @Test("Answering an approval puts the run back to work", arguments: [ApprovalDecision.allow, .deny, .allowAll])
+    func answeredApprovalResumes(decision: ApprovalDecision) {
+        var t = AgentTranscript()
+        t.apply(.approvalRequested(AgentApprovalRequest(id: "a1", call: call(), category: .typing, reason: "x")))
+        t.apply(.approvalResolved(id: "a1", decision: decision))
+        #expect(t.phase == .acting)
+    }
+
+    @Test("An answer that lands after the run ended doesn't revive it")
+    func lateAnswerStaysEnded() {
+        var t = AgentTranscript()
+        t.apply(.approvalRequested(AgentApprovalRequest(id: "a1", call: call(), category: .typing, reason: "x")))
+        t.apply(.cancelled)
+        t.apply(.approvalResolved(id: "a1", decision: .deny))
+        #expect(t.phase == .cancelled)
+    }
+
     @Test("Response deltas accumulate, then the final text replaces them")
     func responseStreaming() {
         var t = AgentTranscript()

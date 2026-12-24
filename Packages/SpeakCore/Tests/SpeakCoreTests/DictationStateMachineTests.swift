@@ -239,6 +239,96 @@ struct DictationStateMachineTests {
         }
     }
 
+    /// The coordinator reports a microphone that won't open while still inside
+    /// `.startCapture`, so the min-hold timer is scheduled after the failure.
+    @Test("A microphone that won't start is an error, not a live recording")
+    func captureFailure() {
+        var m = DictationStateMachine()
+        m.handle(.optionDown)
+        let fail = m.handle(.transcriptFailed)
+        #expect(fail.contains(.stopCaptureDiscard))
+        #expect(fail.contains(.scheduleNoticeDismiss))
+        guard case .notice(.error) = m.state else {
+            Issue.record("expected an error notice, got \(m.state)")
+            return
+        }
+        // The late timer and the release must not bring a recording back.
+        #expect(m.handle(.minHoldElapsed).isEmpty)
+        #expect(m.handle(.optionUp).isEmpty)
+        m.handle(.noticeExpired)
+        #expect(m.state == .idle)
+    }
+
+    // MARK: - Nothing typed or spoken goes missing
+
+    /// Drive a dictation to the point where its text is being typed.
+    private func inserting(secure: Bool = false) -> DictationStateMachine {
+        var m = DictationStateMachine()
+        runToTranscript(&m, text: "hello world this is a test")
+        if secure { m.handle(.secureInputChanged(true)) }
+        m.handle(.formatReady("Hello world, this is a test."))
+        return m
+    }
+
+    @Test("A dictation that couldn't be typed is still in history")
+    func failedInsertIsSaved() {
+        var m = inserting()
+        #expect(m.handle(.insertFailed).contains(.persist))
+    }
+
+    /// By now the paste has been sent, so there is nothing left to cancel; giving up on
+    /// it only lost the history entry for text the user can see.
+    @Test("Esc while the text is being typed doesn't lose the history entry")
+    func escWhileInserting() {
+        var m = inserting()
+        #expect(m.handle(.escPressed).isEmpty)
+        #expect(m.handle(.insertFinished) == [.persist])
+        #expect(m.state == .idle)
+    }
+
+    @Test("Text sent to the clipboard because of a password field says so")
+    func secureRerouteIsAnnounced() {
+        var m = inserting(secure: true)
+        let done = m.handle(.insertFinished)
+        #expect(done.contains(.persist))
+        #expect(done.contains(.scheduleNoticeDismiss))
+        guard case .notice(.copiedToClipboard) = m.state else {
+            Issue.record("expected a clipboard notice, got \(m.state)")
+            return
+        }
+        m.handle(.noticeExpired)
+        #expect(m.state == .blockedSecureInput)
+    }
+
+    /// The watcher only reports changes, so a machine that went to `.idle` with secure
+    /// input on stayed armed until the password field lost focus.
+    @Test("Every way out of a dictation respects secure input")
+    func exitsRespectSecureInput() {
+        var held = DictationStateMachine()
+        held.handle(.optionDown); held.handle(.minHoldElapsed)
+        held.handle(.secureInputChanged(true))
+        held.handle(.escPressed)
+        #expect(held.state == .blockedSecureInput)
+
+        var combo = DictationStateMachine()
+        combo.handle(.optionDown)
+        combo.handle(.secureInputChanged(true))
+        combo.handle(.otherKeyWhileOptionHeld)
+        #expect(combo.state == .blockedSecureInput)
+
+        var tapped = DictationStateMachine()
+        tapped.handle(.optionDown); tapped.handle(.optionUp)
+        tapped.handle(.secureInputChanged(true))
+        tapped.handle(.escPressed)
+        #expect(tapped.state == .blockedSecureInput)
+
+        var formatting = DictationStateMachine()
+        runToTranscript(&formatting, text: "hello world this is a test")
+        formatting.handle(.secureInputChanged(true))
+        formatting.handle(.escPressed)
+        #expect(formatting.state == .blockedSecureInput)
+    }
+
     // MARK: - Notice → restart
 
     @Test("Starting a new dictation from a notice restarts capture")

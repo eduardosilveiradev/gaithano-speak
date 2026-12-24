@@ -72,6 +72,8 @@ actor MCPApprovalProxy {
     /// Who may drive the shared desktop and browser — see `ScreenLease`.
     private var lease = ScreenLease()
     private var leaseWaiters: [String: [CheckedContinuation<Bool, Never>]] = [:]
+    /// The socket `listen` is accepting on, or -1.
+    private var listener: Int32 = -1
 
     init(gate: AgentApprovalGate,
          observer: AgentProxyObserver? = nil,
@@ -126,6 +128,8 @@ actor MCPApprovalProxy {
     }
 
     func shutdown() {
+        if listener >= 0 { close(listener) }
+        listener = -1
         for server in downstream.values { server.terminate() }
         downstream.removeAll()
         catalogue.removeAll()
@@ -189,6 +193,7 @@ actor MCPApprovalProxy {
     /// Read JSON-RPC messages until the peer hangs up. One connection per run, served
     /// concurrently; the run comes from the relay's hello line.
     func serve(_ transport: LineTransport) async {
+        defer { transport.close() }
         var runID = ""
         while let data = try? await transport.readMessage() {
             if runID.isEmpty, let hello = try? JSONDecoder().decode([String: String].self, from: data),
@@ -544,17 +549,17 @@ extension MCPApprovalProxy {
     /// Host side of that relay: own the socket, and serve one Claude Code session per
     /// connection. Returns once `shutdown()` closes the listener.
     func listen(atPath path: String) async {
-        let listener: Int32
+        let accepting: Int32
         do {
-            listener = try UnixSocket.listen(path: path)
+            accepting = try UnixSocket.listen(path: path)
         } catch {
             Log.agent.error("proxy couldn't open \(path, privacy: .public): \(error.localizedDescription, privacy: .public)")
             return
         }
-        defer { close(listener) }
+        listener = accepting
 
-        while !Task.isCancelled {
-            guard let connection = try? await UnixSocket.acceptAsync(listener) else { break }
+        while listener == accepting {
+            guard let connection = try? await UnixSocket.acceptAsync(accepting) else { break }
             // Each run's session on its own task: serving them in turn would leave a
             // second agent unable to connect until the first one's process exited.
             Task { await self.serve(LineTransport(readFD: connection, writeFD: connection)) }
@@ -599,6 +604,8 @@ final class MCPDownstreamServer: @unchecked Sendable {
 
     let id: MCPServerID
     private let process = Process()
+    private let input = Pipe()
+    private let output = Pipe()
     private let transport: LineTransport
     private let queue: DispatchQueue
     private var nextID = 1
@@ -607,8 +614,6 @@ final class MCPDownstreamServer: @unchecked Sendable {
         id = launch.id
         queue = DispatchQueue(label: "com.gaithano.speak.mcp.\(launch.id.rawValue)")
 
-        let input = Pipe()
-        let output = Pipe()
         process.executableURL = launch.executable
         process.arguments = launch.arguments
         process.environment = launch.environment
@@ -661,7 +666,10 @@ final class MCPDownstreamServer: @unchecked Sendable {
     }
 
     func terminate() {
-        transport.close()
+        // Through the handles that own them. Closed behind their back, each descriptor is
+        // closed again on release, by when it may be somebody else's file.
+        try? input.fileHandleForWriting.close()
+        try? output.fileHandleForReading.close()
         if process.isRunning { process.terminate() }
     }
 
@@ -830,6 +838,7 @@ final class LineTransport: @unchecked Sendable {
         }
     }
 
+    /// Only for descriptors nothing else owns, like an accepted socket.
     func close() {
         Darwin.close(readFD)
         if writeFD != readFD { Darwin.close(writeFD) }

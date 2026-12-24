@@ -39,6 +39,50 @@ struct DeterministicCleanupTests {
         #expect(DeterministicCleanup.clean("") == "")
     }
 
+    /// A dot inside a word isn't the end of a sentence, and a digit isn't a letter
+    /// waiting to be capitalized.
+    @Test("Only a terminator followed by a space starts a new sentence", arguments: [
+        ("open example.com and run node.js", "Open example.com and run node.js"),
+        ("version 3.5 is out", "Version 3.5 is out"),
+        ("a citrus fruit, e.g.", "A citrus fruit, e.g."),
+        ("we left. 5 people stayed", "We left. 5 people stayed"),
+        ("he said \"stop.\" then he left", "He said \"stop.\" Then he left"),
+        ("one thing\nanother thing", "One thing\nAnother thing"),
+    ])
+    func capitalizesOnlySentences(input: String, expected: String) {
+        #expect(DeterministicCleanup.clean(input) == expected)
+    }
+
+    @Test("A removed filler takes its punctuation with it", arguments: [
+        ("Um, hello there", "Hello there"),
+        ("I was, um, thinking", "I was, thinking"),
+        ("I think so, um.", "I think so."),
+        ("Um, uh, let me see", "Let me see"),
+        ("It works. Um. Mostly", "It works. Mostly"),
+        ("Hmm. That is odd", "That is odd"),
+        ("Um.", ""),
+    ])
+    func fillerPunctuation(input: String, expected: String) {
+        #expect(DeterministicCleanup.clean(input) == expected)
+    }
+
+    @Test("A filler joined to another word is part of that word", arguments: [
+        ("uh-huh that works", "Uh-huh that works"),
+        ("uh-oh, it broke", "Uh-oh, it broke"),
+    ])
+    func hyphenatedFillers(input: String, expected: String) {
+        #expect(DeterministicCleanup.clean(input) == expected)
+    }
+
+    @Test("A word that starts with a dot keeps the space before it", arguments: [
+        ("the .NET runtime", "The .NET runtime"),
+        ("about .5 percent", "About .5 percent"),
+        ("edit the .env file .", "Edit the .env file."),
+    ])
+    func leadingDotKeepsItsSpace(input: String, expected: String) {
+        #expect(DeterministicCleanup.clean(input) == expected)
+    }
+
     @Test("Formatter protocol conformance returns deterministic id")
     func formatterID() async throws {
         let result = try await DeterministicCleanup().format("um hello", hints: .none)
@@ -99,6 +143,7 @@ struct TextRepairTests {
     @Test("Collapses a doubled 'the'")
     func doubledThe() {
         #expect(TextRepair.removeAccidentalDuplicates("this is the the answer") == "this is the answer")
+        #expect(TextRepair.removeAccidentalDuplicates("I I think and and we we go") == "I think and we go")
     }
 
     @Test("Keeps first word's casing")
@@ -115,6 +160,24 @@ struct TextRepairTests {
     func leavesValidDoubling() {
         // "that that" can be valid, so it's not in the safe list.
         #expect(TextRepair.removeAccidentalDuplicates("I know that that works") == "I know that that works")
+    }
+
+    /// These are ordinary English, and collapsing the pair loses a word.
+    @Test("Keeps a doubled word that is grammatical")
+    func keepsGrammaticalDoubles() {
+        for sentence in ["I told you you could do it", "What it is is a mess", "what it was was a mess",
+                         "I'll log in in the morning", "turn it on on Monday", "I can't believe it it's huge",
+                         "the man I spoke to to get this", "what those are are copies",
+                         "the one I asked for for Monday", "who I came with with the kids", "it was so so good",
+                         "after this this will work"] {
+            #expect(TextRepair.removeAccidentalDuplicates(sentence) == sentence)
+        }
+    }
+
+    /// Two list items that end and start with the same word are two lines, not a stutter.
+    @Test("A repeat across a line break is not a duplicate")
+    func repeatAcrossLines() {
+        #expect(TextRepair.removeAccidentalDuplicates("Ask who and\nAnd when") == "Ask who and\nAnd when")
     }
 
     @Test("Does not touch distinct adjacent words")
@@ -157,6 +220,22 @@ struct CursorMergeTests {
         #expect(TextRepair.joinAtCursor("? really", precedingText: "you think so") == "? really")
     }
 
+    @Test("No space after an opening bracket or quote")
+    func gluesAfterOpeners() {
+        #expect(TextRepair.joinAtCursor("see below", precedingText: "Results (") == "see below")
+        #expect(TextRepair.joinAtCursor("hello", precedingText: "She said “") == "hello")
+    }
+
+    @Test("Dictating before existing text keeps a space after the insertion")
+    func spaceBeforeFollowingText() {
+        #expect(TextRepair.joinAtCursor("big", precedingText: "Hello ", followingText: "world") == "big ")
+        #expect(TextRepair.joinAtCursor("Hello", precedingText: nil, followingText: "world") == "Hello ")
+        // The seam is already there, or punctuation closes it.
+        #expect(TextRepair.joinAtCursor("big", precedingText: "Hello ", followingText: " world") == "big")
+        #expect(TextRepair.joinAtCursor("there", precedingText: "Hello ", followingText: ", world") == "there")
+        #expect(TextRepair.joinAtCursor("there", precedingText: "Hello ", followingText: nil) == "there")
+    }
+
     @Test("Keeps newline starts without a leading space")
     func keepsNewline() {
         #expect(TextRepair.joinAtCursor("\nNew point", precedingText: "First point") == "\nNew point")
@@ -174,6 +253,40 @@ struct CursorMergeTests {
         #expect(TextRepair.appendSeparatorSpace("already ") == "already ")
         #expect(TextRepair.appendSeparatorSpace("line\n") == "line\n")
         #expect(TextRepair.appendSeparatorSpace("") == "")
+    }
+}
+
+@Suite("Text around the cursor")
+struct CursorContextTests {
+
+    /// Accessibility reports the caret in UTF-16 units, where an emoji counts for two.
+    @Test("An emoji before the cursor doesn't shift the split")
+    func emojiBeforeCursor() {
+        let text = "👍👍👍 hello world"
+        let cursor = "👍👍👍 hello".utf16.count
+        let context = CursorContext.split(text, location: cursor, length: 0, window: 100)
+        #expect(context.preceding == "👍👍👍 hello")
+        #expect(context.following == " world")
+    }
+
+    /// Typing replaces the selection, so it is on neither side of the cursor.
+    @Test("Selected text is not the following text")
+    func selectionIsNeither() {
+        let context = CursorContext.split("say hello world", location: 4, length: 5, window: 100)
+        #expect(context.preceding == "say ")
+        #expect(context.following == " world")
+        let all = CursorContext.split("hello", location: 0, length: 5, window: 100)
+        #expect(all.preceding == nil)
+        #expect(all.following == nil)
+    }
+
+    @Test("Each side is capped, and a range outside the text is clamped")
+    func bounds() {
+        let context = CursorContext.split("abcdefgh", location: 4, length: 0, window: 2)
+        #expect(context.preceding == "cd")
+        #expect(context.following == "ef")
+        #expect(CursorContext.split("abc", location: 99, length: 5, window: 10).preceding == "abc")
+        #expect(CursorContext.split("abc", location: -1, length: .max, window: 10).following == nil)
     }
 }
 
@@ -254,6 +367,23 @@ struct ContinuationCasingTests {
     func keepsAcronym() {
         #expect(TextRepair.lowercaseContinuationIfMidSentence("NASA confirmed it", precedingText: "according to")
                 == "NASA confirmed it")
+    }
+
+    @Test("Keeps a word whose capitals are its spelling")
+    func keepsMixedCase() {
+        #expect(TextRepair.lowercaseContinuationIfMidSentence("GitHub is down", precedingText: "I think")
+                == "GitHub is down")
+        #expect(TextRepair.lowercaseContinuationIfMidSentence("Mostly fine", precedingText: "it is")
+                == "mostly fine")
+    }
+
+    @Test("Keeps the user's own dictionary spelling")
+    func keepsDictionaryTerms() {
+        #expect(TextRepair.lowercaseContinuationIfMidSentence("Gaithano is ready", precedingText: "I think",
+                                                              keeping: ["Gaithano"]) == "Gaithano is ready")
+        // A term that merely starts the same way doesn't protect the word.
+        #expect(TextRepair.lowercaseContinuationIfMidSentence("Mayor said so", precedingText: "I think",
+                                                              keeping: ["May"]) == "mayor said so")
     }
 
     @Test("No preceding text leaves casing untouched")
@@ -365,6 +495,16 @@ struct AgentHandoffPromptTests {
         #expect(AgentHandoff.spokenRequest(in: "The agent bubble shrinks slowly") == nil)
         #expect(AgentHandoff.spokenRequest(in: "Agent.") == nil)
         #expect(AgentHandoff.spokenRequest(in: "agent stop") == nil)
+    }
+
+    /// Each of these is a sentence about an agent. Matching them would run the rest of
+    /// the sentence as a command.
+    @Test("A longer word that starts with \"agent\" is dictation", arguments: [
+        "Agent's report is late again", "Agent-based modelling is hard to explain",
+        "Agent’s fees are due on Friday",
+    ])
+    func agentInsideAWord(text: String) {
+        #expect(AgentHandoff.spokenRequest(in: text) == nil)
     }
 
     @Test("The handoff note extends the base instructions without changing them")

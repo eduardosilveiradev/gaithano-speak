@@ -80,6 +80,12 @@ final class AgentFleet {
             // Stopped or dismissed while the servers were starting.
             guard let runtime = self.runtimes[id], self.roster.run(id)?.transcript.phase.isActive == true else { return }
             await proxy.beginRun(id: id)
+            // Or while the proxy was busy: the stop has already been drawn, so a run
+            // started now would act behind a row that says it was stopped.
+            guard self.roster.run(id)?.transcript.phase.isActive == true else {
+                await proxy.endRun(id: id)
+                return
+            }
             runtime.configuration = .init(
                 executablePath: settings.formatterClaudePath,
                 mcpConfigPath: MCPServerConfig.writeProxyConfig(runID: id),
@@ -112,7 +118,9 @@ final class AgentFleet {
     /// 15 minutes a single conversation used to get.
     func expireIdle(now: Date = Date()) {
         for run in roster.runs where !run.transcript.phase.isActive {
-            let lastActivity = runtimes[run.id]?.conversation.lastActivityAt ?? run.startedAt
+            // A run that ended before its runtime started never had a conversation, and
+            // its error should stay up as long as any other.
+            let lastActivity = max(run.startedAt, runtimes[run.id]?.conversation.lastActivityAt ?? .distantPast)
             if now.timeIntervalSince(lastActivity) > AgentConversation.idleTimeout {
                 dismiss(run.id)
             }
@@ -250,7 +258,7 @@ final class AgentFleet {
                     let reason: String
                     if case let .string(text)? = arguments["reason"] { reason = text } else { reason = "" }
                     return await MainActor.run {
-                        .text(self.runtimes[runID]?.escalationAcknowledgement(callID: tool, reason: reason)
+                        .text(self.runtimes[runID]?.escalationAcknowledgement(reason: reason)
                             ?? "Escalation unavailable — continue the request yourself.")
                     }
                 })

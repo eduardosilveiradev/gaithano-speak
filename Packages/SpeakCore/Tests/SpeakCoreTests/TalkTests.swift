@@ -235,6 +235,14 @@ struct StreamChunkParserTests {
         #expect(StreamChunkParser.geminiDelta(fromSSELine: mixed) == "42")
     }
 
+    /// Gemini documents the signature as riding on the last part of a text reply, so a
+    /// part that carries one can also carry the end of the answer.
+    @Test("Text that arrives beside a thought signature is kept")
+    func keepsSignedText() {
+        let line = #"data: {"candidates":[{"content":{"parts":[{"text":" and that is all.","thoughtSignature":"AY89a1"}]},"finishReason":"STOP"}]}"#
+        #expect(StreamChunkParser.geminiDelta(fromSSELine: line) == " and that is all.")
+    }
+
     /// Lines copied from a live `claude -p --output-format stream-json
     /// --include-partial-messages` run, trimmed to the fields read here.
     @Test("Reads claude CLI text deltas and ignores everything else on the stream")
