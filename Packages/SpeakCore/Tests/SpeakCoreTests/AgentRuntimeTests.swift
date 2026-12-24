@@ -335,6 +335,23 @@ struct ClaudeCodeStreamParserTests {
         #expect(parser.parse(line: bad) == [.failed("usage limit reached")])
     }
 
+    /// A model that has done the job can end its turn without another word. Reported as
+    /// a failure, it tells the user to ask again, and the action happens twice.
+    @Test("A run that succeeds without a closing sentence is finished, not failed")
+    func silentSuccessIsFinished() {
+        var parser = ClaudeCodeStreamParser()
+        var transcript = AgentTranscript()
+        transcript.apply(.requestStarted("open Safari"))
+        let stream = [initLine, toolUse(), toolResult(),
+                      #"{"type":"result","subtype":"success","is_error":false,"session_id":"sess-1","result":""}"#]
+        for event in parser.parse(lines: stream) { transcript.apply(event) }
+        #expect(transcript.phase == .finished)
+
+        // Running out of turns also comes back empty and unflagged, and is not a success.
+        let cut = #"{"type":"result","subtype":"error_max_turns","is_error":false,"session_id":"s","result":""}"#
+        #expect(parser.parse(line: cut) == [.failed("error_max_turns")])
+    }
+
     /// A parser that throws on one odd line turns a cosmetic CLI change into an
     /// outage. Dropping the line is strictly better than dying on it.
     @Test("Unparseable lines are skipped, and the stream keeps working")
