@@ -15,6 +15,9 @@ import SpeakCore
 enum GaithanoSpeakMain {
     static func main() {
         MCPApprovalProxy.runRelayIfRequested()   // never returns when it is the relay
+        // Writing to a process that has just exited is an error to handle, not a reason to
+        // quit: stopping an agent mid-call would otherwise take the whole app with it.
+        signal(SIGPIPE, SIG_IGN)
         #if DEBUG
         UIRenderHarness.runIfRequested()        // never returns when asked to render
         #endif
