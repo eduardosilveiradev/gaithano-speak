@@ -5,11 +5,11 @@ import Foundation
 /// the common dictation artifact of a doubled word.
 public enum TextRepair {
     /// Words that are (almost) never validly doubled in English, so collapsing a
-    /// consecutive repeat is safe. Deliberately excludes "that", "had", "is is"
-    /// edge cases where doubling can be grammatical ("I know that that works").
+    /// consecutive repeat is safe. Deliberately excludes "that", "had", "is" and "you",
+    /// where doubling can be grammatical ("I know that that works", "I told you you could").
     static let safeToDedup: Set<String> = [
-        "the", "a", "an", "and", "to", "of", "in", "on", "at", "it", "is",
-        "i", "we", "you", "for", "with", "but", "so", "or", "as", "if", "my",
+        "the", "a", "an", "and", "to", "of", "in", "on", "at", "it",
+        "i", "we", "for", "with", "but", "so", "or", "as", "if", "my",
         "he", "she", "they", "this", "these", "those", "was", "are"
     ]
 

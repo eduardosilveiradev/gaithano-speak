@@ -161,6 +161,13 @@ struct TextRepairTests {
         #expect(TextRepair.removeAccidentalDuplicates("I know that that works") == "I know that that works")
     }
 
+    /// "you you" and "is is" are ordinary English, and collapsing them loses a word.
+    @Test("Keeps a doubled word that is grammatical")
+    func keepsGrammaticalDoubles() {
+        #expect(TextRepair.removeAccidentalDuplicates("I told you you could do it") == "I told you you could do it")
+        #expect(TextRepair.removeAccidentalDuplicates("What it is is a mess") == "What it is is a mess")
+    }
+
     /// Two list items that end and start with the same word are two lines, not a stutter.
     @Test("A repeat across a line break is not a duplicate")
     func repeatAcrossLines() {
