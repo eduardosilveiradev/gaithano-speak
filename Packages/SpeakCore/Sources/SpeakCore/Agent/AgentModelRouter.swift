@@ -19,6 +19,8 @@ public struct AgentModelRouter: Equatable, Sendable {
 
     /// Where the run currently sits on the ladder.
     public private(set) var tier: AgentModelTier
+    /// What this turn's request to escalate was told, if it made one.
+    private var answered: Outcome?
 
     public init(tier: AgentModelTier = .sonnet) {
         self.tier = tier
@@ -38,6 +40,7 @@ public struct AgentModelRouter: Equatable, Sendable {
     @discardableResult
     public mutating func beginRequest() -> AgentModelTier {
         tier = .sonnet
+        beginTurn()
         return tier
     }
 
@@ -59,6 +62,21 @@ public struct AgentModelRouter: Equatable, Sendable {
         let from = tier
         tier = next
         return .escalated(from: from, to: next, reason: cleaned)
+    }
+
+    /// Answer a request to escalate. A turn gets one answer: the same tool call arrives
+    /// from the control server and again on the CLI's stdout, under different ids and in
+    /// either order, and only the first may climb.
+    public mutating func requestEscalation(reason: String) -> Outcome {
+        if let answered { return answered }
+        let outcome = escalate(reason: reason)
+        answered = outcome
+        return outcome
+    }
+
+    /// A new turn, on whichever model, may ask again.
+    public mutating func beginTurn() {
+        answered = nil
     }
 
     /// A blank reason is accepted rather than refused. The reason exists so the panel

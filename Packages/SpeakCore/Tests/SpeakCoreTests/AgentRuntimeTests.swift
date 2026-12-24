@@ -38,6 +38,28 @@ struct AgentModelRouterTests {
         #expect(router.tier == .sonnet)
     }
 
+    /// One `escalate_model` call reaches the app twice: from the control server and from
+    /// the CLI's own stream. They carry different ids, so counting by id climbed two
+    /// rungs and a run went from Sonnet straight to Fable.
+    @Test("The same request arriving twice climbs one rung")
+    func oneRungPerTurn() {
+        var router = AgentModelRouter()
+        let first = router.requestEscalation(reason: "lots of steps")
+        #expect(router.requestEscalation(reason: "lots of steps") == first)
+        #expect(router.tier == .opus)
+
+        // The next model's own request is a new one, and gets its own answer.
+        router.beginTurn()
+        #expect(router.requestEscalation(reason: "still stuck")
+                == .escalated(from: .opus, to: .fable, reason: "still stuck"))
+        router.beginTurn()
+        #expect(router.requestEscalation(reason: "help") == .atCeiling(.fable))
+
+        router.beginRequest()
+        #expect(router.requestEscalation(reason: "new task")
+                == .escalated(from: .sonnet, to: .opus, reason: "new task"))
+    }
+
     @Test("nextTier walks the ladder and ends")
     func nextTier() {
         #expect(AgentModelRouter.nextTier(above: .sonnet) == .opus)

@@ -250,7 +250,7 @@ final class AgentFleet {
                     let reason: String
                     if case let .string(text)? = arguments["reason"] { reason = text } else { reason = "" }
                     return await MainActor.run {
-                        .text(self.runtimes[runID]?.escalationAcknowledgement(callID: tool, reason: reason)
+                        .text(self.runtimes[runID]?.escalationAcknowledgement(reason: reason)
                             ?? "Escalation unavailable — continue the request yourself.")
                     }
                 })
