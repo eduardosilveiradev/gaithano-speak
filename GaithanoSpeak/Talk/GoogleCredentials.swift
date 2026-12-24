@@ -98,7 +98,9 @@ actor GoogleCredentials {
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
             // A revoked or expired refresh token lands here; treat it as
-            // not-configured so the caller falls back rather than nagging.
+            // not-configured so the caller falls back rather than nagging. Forget it too,
+            // or logging in again would do nothing until the app restarts.
+            cachedADC = nil
             throw TalkError.notConfigured("gcloud token exchange failed (HTTP \(code)) — try `gcloud auth application-default login` again")
         }
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
