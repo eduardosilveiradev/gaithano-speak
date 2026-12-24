@@ -84,6 +84,15 @@ struct MarkdownParserTests {
             == [.code(language: nil, text: "# not a heading\n- not a bullet")])
     }
 
+    @Test("A code span on one line doesn't open a fence")
+    func inlineTripleBackticks() {
+        // Taken as a fence, "ls -la" became the language and everything after it code.
+        #expect(MarkdownParser.blocks(from: "```ls -la```\n\nThat lists every file.") == [
+            .paragraph(text: "```ls -la```"),
+            .paragraph(text: "That lists every file."),
+        ])
+    }
+
     @Test("An unterminated fence renders as code rather than swallowing the answer")
     func streamingFence() {
         // The panel re-parses on every streamed chunk, so this is the normal

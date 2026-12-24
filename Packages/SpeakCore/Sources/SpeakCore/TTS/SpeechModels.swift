@@ -345,8 +345,10 @@ public enum SpeechText {
         var out: [String] = []
         var inFence = false
         for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                inFence.toggle()
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                // Closed again on the same line, it opens nothing.
+                if inFence || !trimmed.drop(while: { $0 == "`" }).contains("```") { inFence.toggle() }
                 continue
             }
             if !inFence { out.append(String(line)) }

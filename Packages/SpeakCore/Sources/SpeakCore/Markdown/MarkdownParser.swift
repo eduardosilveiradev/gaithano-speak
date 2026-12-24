@@ -56,7 +56,9 @@ public enum MarkdownParser {
             let trimmed = String(body).trimmingCharacters(in: .whitespaces)
 
             // ── Fenced code ──────────────────────────────────────────────────
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+            // More backticks later on the line mean a code span, not an opening fence.
+            if (trimmed.hasPrefix("```") && !trimmed.drop(while: { $0 == "`" }).contains("`"))
+                || trimmed.hasPrefix("~~~") {
                 flushAll()
                 let fence = String(trimmed.prefix(3))
                 let info = trimmed.dropFirst(3).trimmingCharacters(in: .whitespaces)

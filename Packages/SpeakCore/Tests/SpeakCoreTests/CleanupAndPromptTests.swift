@@ -484,6 +484,16 @@ struct AgentHandoffPromptTests {
         #expect(AgentHandoff.spokenRequest(in: "agent stop") == nil)
     }
 
+    /// Each of these is a sentence about an agent. Matching them would run the rest of
+    /// the sentence as a command.
+    @Test("A longer word that starts with \"agent\" is dictation", arguments: [
+        "Agent's report is late again", "Agent-based modelling is hard to explain",
+        "Agent’s fees are due on Friday",
+    ])
+    func agentInsideAWord(text: String) {
+        #expect(AgentHandoff.spokenRequest(in: text) == nil)
+    }
+
     @Test("The handoff note extends the base instructions without changing them")
     func appendsToBase() {
         let full = AgentHandoff.instructions()

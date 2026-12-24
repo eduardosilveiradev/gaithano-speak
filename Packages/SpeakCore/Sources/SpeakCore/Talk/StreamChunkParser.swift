@@ -41,11 +41,12 @@ public enum StreamChunkParser {
     /// Text delta from one Gemini `streamGenerateContent?alt=sse` line.
     ///
     /// Gemini 3.x interleaves reasoning into the same parts array. Two shapes were
-    /// seen live against `gemini-3.5-flash`, and both are dropped here:
+    /// seen live against `gemini-3.5-flash`, and neither adds text here:
     ///   - `"thought": true` on a part carrying reasoning text.
     ///   - a part with `"thoughtSignature"` and `"text": ""`, which arrives on the
-    ///     final chunk even with `thinkingBudget: 0`.
-    /// Surfacing either would dump the model's scratchpad into the answer panel.
+    ///     final chunk even with `thinkingBudget: 0`. The signature itself is never
+    ///     read; a part that carries one can also carry answer text, and that is kept.
+    /// Surfacing the first would dump the model's scratchpad into the answer panel.
     public static func geminiDelta(fromSSELine line: String) -> String? {
         guard let body = payload(fromSSELine: line),
               let data = body.data(using: .utf8),
@@ -58,7 +59,6 @@ public enum StreamChunkParser {
 
         let text = parts.compactMap { part -> String? in
             if let isThought = part["thought"] as? Bool, isThought { return nil }
-            if part["thoughtSignature"] != nil { return nil }
             return part["text"] as? String
         }.joined()
 
