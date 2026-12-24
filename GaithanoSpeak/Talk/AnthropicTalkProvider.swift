@@ -59,23 +59,29 @@ struct AnthropicTalkProvider {
         }
 
         var full = ""
-        for try await line in bytes.lines {
-            guard line.hasPrefix("data:"),
-                  let data = line.dropFirst(5).trimmingCharacters(in: .whitespaces).data(using: .utf8),
-                  let event = try? JSONDecoder().decode(StreamEvent.self, from: data) else { continue }
-            switch event.type {
-            case "content_block_start" where event.content_block?.type == "tool_use":
-                // Checked by name: the handoff is the only tool offered, and a call to
-                // anything else is a malformed reply rather than a handoff.
-                if offerHandoff, event.content_block?.name == AgentHandoff.toolName { return .agentHandoff }
-            case "content_block_delta" where event.delta?.type == "text_delta":
-                if let text = event.delta?.text {
-                    full += text
-                    onDelta(text)
+        do {
+            for try await line in bytes.lines {
+                guard line.hasPrefix("data:"),
+                      let data = line.dropFirst(5).trimmingCharacters(in: .whitespaces).data(using: .utf8),
+                      let event = try? JSONDecoder().decode(StreamEvent.self, from: data) else { continue }
+                switch event.type {
+                case "content_block_start" where event.content_block?.type == "tool_use":
+                    // Checked by name: the handoff is the only tool offered, and a call to
+                    // anything else is a malformed reply rather than a handoff.
+                    if offerHandoff, event.content_block?.name == AgentHandoff.toolName { return .agentHandoff }
+                case "content_block_delta" where event.delta?.type == "text_delta":
+                    if let text = event.delta?.text {
+                        full += text
+                        onDelta(text)
+                    }
+                default:
+                    break
                 }
-            default:
-                break
             }
+        } catch {
+            // The connection dropped. What arrived is already on screen, so keep it, as
+            // `streamSSE` does; only fail if nothing did.
+            if full.isEmpty { throw TalkError.underlying(error.localizedDescription) }
         }
         let trimmed = full.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw TalkError.emptyResponse }
