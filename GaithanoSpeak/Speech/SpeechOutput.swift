@@ -139,11 +139,18 @@ final class QwenSpeechOutput: SpeechOutput {
             while let self, !self.pending.isEmpty {
                 let next = self.pending.removeFirst()
                 let mine = self.generation
-                await sidecar.synthesize(text: next, voice: voice, generation: mine) { [weak self] url in
+                let alive = await sidecar.synthesize(text: next, voice: voice, generation: mine) { [weak self] url in
                     await self?.schedule(url, generation: mine, rate: rate)
                 }
-                // A fragment shorter than the lead is all there is: play it.
-                if mine == self.generation, self.unplayed > 0 { self.playerNode.play() }
+                // A fragment shorter than the lead is all there is: play it. Unless an
+                // output-device change stopped the engine: `play()` would then crash.
+                if mine == self.generation, self.unplayed > 0, self.engine.isRunning { self.playerNode.play() }
+                // The process is gone. The rest of this answer goes with it, and the
+                // next one starts a new one.
+                if !alive {
+                    self.pending.removeAll()
+                    if self.sidecar === sidecar { self.sidecar = nil }
+                }
             }
             self?.draining = false
         }
@@ -304,6 +311,8 @@ final class QwenSpeechOutput: SpeechOutput {
         private nonisolated let writeLock = NSLock()
         private let output = Pipe()
         private var started = false
+        /// A `Process` runs once: launching it again is an exception nothing can catch.
+        private var launched = false
 
         init(python: URL, script: URL) {
             self.python = python
@@ -314,6 +323,8 @@ final class QwenSpeechOutput: SpeechOutput {
         /// why this is called from `prewarm` rather than from the first `speak`.
         func start() async -> Bool {
             guard !started else { return true }
+            guard !launched else { return false }
+            launched = true
             process.executableURL = python
             process.arguments = [script.path]
             process.standardInput = input
@@ -345,19 +356,19 @@ final class QwenSpeechOutput: SpeechOutput {
 
         /// Run one job, handing each streamed chunk to `onChunk` as it arrives and
         /// returning once the sidecar says the job is done (finished, cancelled, or
-        /// failed). `onChunk` owns the file and deletes it.
+        /// failed). `onChunk` owns the file and deletes it. False when the process is gone.
         func synthesize(text: String, voice: String, generation: Int,
-                        onChunk: @Sendable (URL) async -> Void) async {
-            if !started, await !start() { return }
+                        onChunk: @Sendable (URL) async -> Void) async -> Bool {
+            if !started, await !start() { return false }
             let out = FileManager.default.temporaryDirectory
                 .appendingPathComponent("gaithano-tts-\(UUID().uuidString)")
             let job: [String: Any] = ["text": text, "voice": voice, "out": out.path,
                                       "generation": generation]
-            guard let data = try? JSONSerialization.data(withJSONObject: job) else { return }
+            guard let data = try? JSONSerialization.data(withJSONObject: job) else { return true }
 
             guard send(data) else {
                 started = false
-                return
+                return false
             }
             while let reply = readReply() {
                 if let path = reply["chunk"] as? String {
@@ -368,9 +379,10 @@ final class QwenSpeechOutput: SpeechOutput {
                     let why = reply["error"] as? String ?? "unknown error"
                     Log.talk.error("TTS synthesis failed: \(why, privacy: .public)")
                 }
-                return
+                return true
             }
             started = false   // EOF: the process died.
+            return false
         }
 
         /// Cancel every job from an earlier generation: the one in progress stops at
