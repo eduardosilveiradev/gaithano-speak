@@ -20,6 +20,17 @@ final class AudioRecorder: @unchecked Sendable {
     /// A stream of 0...1 RMS levels for the waveform. Recreated per recording.
     private(set) var levels: AsyncStream<Float> = AsyncStream { _ in }
 
+    init() {
+        // The engine stops itself when the input changes under it: a headset connecting,
+        // or Bluetooth switching to its microphone mode because we just opened it. Left
+        // alone, the rest of the recording is silence behind a live overlay.
+        // Handled off the notification's own queue, where touching the engine can deadlock.
+        _ = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
+                                                   object: engine, queue: nil) { [weak self] _ in
+            DispatchQueue.main.async { self?.reopenInput() }
+        }
+    }
+
     // MARK: - Permission
 
     static func microphoneAuthorized() -> Bool {
@@ -54,15 +65,35 @@ final class AudioRecorder: @unchecked Sendable {
             self.levelContinuation = continuation
         }
 
+        do {
+            try openInput()
+        } catch {
+            _ = stop()
+            throw error
+        }
+    }
+
+    /// Carry on with whatever the input is now, keeping what was already said.
+    private func reopenInput() {
+        guard isRunning, !engine.isRunning else { return }
+        Log.audio.notice("Audio input changed mid-recording; reopening it")
+        do {
+            try openInput()
+        } catch {
+            Log.audio.error("Couldn't reopen the input: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func openInput() throws {
         let input = engine.inputNode
+        input.removeTap(onBus: 0)
         let inputFormat = input.inputFormat(forBus: 0)
-        guard inputFormat.channelCount > 0 else {
-            isRunning = false
+        // An input that is going away reports 0 Hz, which crashes the tap.
+        guard inputFormat.channelCount > 0, inputFormat.sampleRate > 0 else {
             throw AudioError.noInputDevice
         }
         converter = AVAudioConverter(from: inputFormat, to: targetFormat)
 
-        input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 2_048, format: inputFormat) { [weak self] buffer, _ in
             self?.handle(buffer: buffer, inputFormat: inputFormat)
         }
