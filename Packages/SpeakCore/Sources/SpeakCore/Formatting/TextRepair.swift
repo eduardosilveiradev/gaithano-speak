@@ -5,12 +5,13 @@ import Foundation
 /// the common dictation artifact of a doubled word.
 public enum TextRepair {
     /// Words that are (almost) never validly doubled in English, so collapsing a
-    /// consecutive repeat is safe. Deliberately excludes "that", "had", "is" and "you",
-    /// where doubling can be grammatical ("I know that that works", "I told you you could").
+    /// consecutive repeat is safe. Deliberately excludes every word that can end one
+    /// clause and start the next: "log in in the morning", "what it is is", "I told you
+    /// you could", "I can't believe it it's huge". A stutter left in is visible; a word
+    /// taken out is not.
     static let safeToDedup: Set<String> = [
-        "the", "a", "an", "and", "to", "of", "in", "on", "at", "it",
-        "i", "we", "for", "with", "but", "so", "or", "as", "if", "my",
-        "he", "she", "they", "this", "these", "those", "was", "are"
+        "the", "a", "an", "and", "but", "or", "as", "if", "my",
+        "i", "we", "he", "she", "they"
     ]
 
     /// Collapse consecutive duplicate words from `safeToDedup` (case-insensitive),

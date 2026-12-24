@@ -143,6 +143,7 @@ struct TextRepairTests {
     @Test("Collapses a doubled 'the'")
     func doubledThe() {
         #expect(TextRepair.removeAccidentalDuplicates("this is the the answer") == "this is the answer")
+        #expect(TextRepair.removeAccidentalDuplicates("I I think and and we we go") == "I think and we go")
     }
 
     @Test("Keeps first word's casing")
@@ -161,17 +162,22 @@ struct TextRepairTests {
         #expect(TextRepair.removeAccidentalDuplicates("I know that that works") == "I know that that works")
     }
 
-    /// "you you" and "is is" are ordinary English, and collapsing them loses a word.
+    /// These are ordinary English, and collapsing the pair loses a word.
     @Test("Keeps a doubled word that is grammatical")
     func keepsGrammaticalDoubles() {
-        #expect(TextRepair.removeAccidentalDuplicates("I told you you could do it") == "I told you you could do it")
-        #expect(TextRepair.removeAccidentalDuplicates("What it is is a mess") == "What it is is a mess")
+        for sentence in ["I told you you could do it", "What it is is a mess", "what it was was a mess",
+                         "I'll log in in the morning", "turn it on on Monday", "I can't believe it it's huge",
+                         "the man I spoke to to get this", "what those are are copies",
+                         "the one I asked for for Monday", "who I came with with the kids", "it was so so good",
+                         "after this this will work"] {
+            #expect(TextRepair.removeAccidentalDuplicates(sentence) == sentence)
+        }
     }
 
     /// Two list items that end and start with the same word are two lines, not a stutter.
     @Test("A repeat across a line break is not a duplicate")
     func repeatAcrossLines() {
-        #expect(TextRepair.removeAccidentalDuplicates("log in\nIn the morning, call") == "log in\nIn the morning, call")
+        #expect(TextRepair.removeAccidentalDuplicates("Ask who and\nAnd when") == "Ask who and\nAnd when")
     }
 
     @Test("Does not touch distinct adjacent words")
