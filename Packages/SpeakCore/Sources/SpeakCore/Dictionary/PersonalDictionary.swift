@@ -76,9 +76,18 @@ public struct PersonalDictionary: Sendable {
         // so rules like "c++" or ".net" still work.
         let leading = phrase.first.map(isWordCharacter) == true ? "(?<![\\p{L}\\p{N}])" : ""
         let trailing = phrase.last.map(isWordCharacter) == true ? "(?![\\p{L}\\p{N}])" : ""
-        let pattern = leading + escaped + trailing
+        var pattern = leading + escaped + trailing
         var options: NSRegularExpression.Options = []
         if !matchCase { options.insert(.caseInsensitive) }
+        // "claude" → "Claude Code" would match again inside its own output, and the
+        // pipeline applies the dictionary twice. Trying the whole replacement first
+        // makes text that is already replaced map to itself.
+        if replacement.range(of: phrase, options: matchCase ? [] : .caseInsensitive) != nil {
+            let whole = NSRegularExpression.escapedPattern(for: replacement)
+            let before = replacement.first.map(isWordCharacter) == true ? "(?<![\\p{L}\\p{N}])" : ""
+            let after = replacement.last.map(isWordCharacter) == true ? "(?![\\p{L}\\p{N}])" : ""
+            pattern = before + whole + after + "|" + pattern
+        }
         guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return text }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         let templateEscaped = NSRegularExpression.escapedTemplate(for: replacement)

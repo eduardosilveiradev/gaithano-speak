@@ -59,6 +59,19 @@ struct PersonalDictionaryTests {
         #expect(once == "i use JavaScript")
     }
 
+    /// The pipeline runs the dictionary before the model and again after it, so a rule
+    /// whose replacement contains its own phrase must not match its own output.
+    @Test("A replacement that contains its phrase isn't expanded twice")
+    func replacementContainingPhrase() {
+        let dict = PersonalDictionary(entries: [
+            DictionaryEntry(phrase: "claude", replacement: "Claude Code"),
+            DictionaryEntry(phrase: "speak", replacement: "Gaithano Speak"),
+        ])
+        #expect(dict.apply(dict.apply("ask claude about speak")) == "ask Claude Code about Gaithano Speak")
+        // Said in full, it is already what the rule wants.
+        #expect(dict.apply("open claude code") == "open Claude Code")
+    }
+
     @Test("Longer phrases win over shorter overlapping ones")
     func longestFirst() {
         let dict = PersonalDictionary(entries: [
