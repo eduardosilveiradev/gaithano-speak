@@ -334,7 +334,10 @@ extension AgentTranscript {
         case let .approvalResolved(id, decision):
             decisions[id] = decision
             if decision == .allowAll { allowAllForRun = true }
-            if pendingApproval?.id == id { pendingApproval = nil }
+            if pendingApproval?.id == id {
+                pendingApproval = nil
+                phase = .acting
+            }
 
         case let .responseDelta(delta):
             response += delta
