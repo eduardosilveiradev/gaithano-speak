@@ -140,6 +140,10 @@ struct AnthropicAPIFormatter {
         guard message.stop_reason != "refusal" else {
             throw FormattingError.underlying("Anthropic API refused")
         }
+        // Cut off: typing it would drop the end of the dictation.
+        guard message.stop_reason != "max_tokens" else {
+            throw FormattingError.underlying("Anthropic API reply was cut off")
+        }
         // Checked by name, not by `stop_reason` alone: the tool is the only one offered,
         // but a call to anything else is a malformed reply, never a handoff.
         if offerHandoff, message.content.contains(where: { $0.type == "tool_use" && $0.name == AgentHandoff.toolName }) {
