@@ -64,6 +64,32 @@ enum UIRenderHarness {
                                         TalkTurn(role: .assistant, text: "The chart is filtered to checkout-svc, the payment step of the store.")])
         shoot("7-answer")
 
+        // Rewrite: the menu, the spoken change, the wait, the card and a notice.
+        coordinator.debugPose(state: .idle)
+        let rewrite = coordinator.rewrite
+        var session = RewriteSession()
+        let selected = "Hey so me and Tom was looking at the numbers and we think that the launch should maybe be pushed back a week or so"
+        session.handle(.requestedWithText(selected))
+        rewrite.debugPose(session)
+        shoot("12-rewrite-menu")
+        session.handle(.confirmed)
+        rewrite.debugPose(session)
+        shoot("13-rewriting")
+        session.handle(.rewritten("Tom and I looked at the numbers. We think the launch should move back by about a week."))
+        session.handle(.replaceUnsafe)
+        rewrite.debugPose(session)
+        shoot("14-rewrite-card")
+        session = RewriteSession(styles: (1...12).map { RewriteStyle(id: "\($0)", name: $0 == 2 ? "Translate into Brazilian Portuguese and keep every product name in English" : "Style \($0)", instruction: "x") })
+        session.handle(.requestedWithText(String(repeating: "averyveryverylongunbrokenword", count: 12)))
+        rewrite.debugPose(session)
+        shoot("15-rewrite-menu-full")
+        session = RewriteSession()
+        session.handle(.requested)
+        session.handle(.selectionRead(nil))
+        rewrite.debugPose(session)
+        shoot("16-rewrite-nothing-selected")
+        rewrite.debugPose(RewriteSession())
+
         // The dock, collapsed and open.
         let fleet = coordinator.agents
         var roster = AgentRoster()
@@ -96,7 +122,50 @@ enum UIRenderHarness {
         ])
         save(AgentCursorLayer(fleet: fleet), size: CGSize(width: 640, height: 420), name: "11-cursors", in: directory)
 
+        renderWindows(into: directory)
+
         print("Rendered UI states to \(directory.path)")
+    }
+
+    /// The windows this app opens, with sample settings that are never saved.
+    private static func renderWindows(into directory: URL) {
+        let environment = AppEnvironment(preview: true)
+        environment.settings.preferredFormatter = .claude
+        environment.settings.rewriteStyles[2].shortcut = KeyShortcut(keyCode: 1, modifiers: [.control, .command], key: "S")
+        environment.settings.snippets = [
+            Snippet(trigger: "my address", text: "12 Sample Street\nSpringfield"),
+            Snippet(trigger: "booking link", text: "https://cal.example.com/a-long-link-that-does-not-fit/30min?from=dictation"),
+        ]
+        environment.settings.appStyles = [
+            AppStyle(bundleID: "com.apple.mail", appName: "Mail", tone: .formal, notes: "Use British spelling"),
+            AppStyle(bundleID: "com.apple.MobileSMS", appName: "Messages", tone: .veryCasual),
+            AppStyle(bundleID: "com.apple.Terminal", appName: "Terminal", tone: .basicCleanup),
+        ]
+        try? environment.database.save(DictationRecord(createdAt: Date(), rawText: "hello there", formattedText: "Hello there.",
+                                                       durationSec: 2, wordCount: 2, engineID: "parakeet", formatterID: "claude"))
+        for dark in [false, true] {
+            let suffix = dark ? "-dark" : ""
+            func window(_ name: String, _ size: CGSize, _ view: some View) {
+                snapshotInWindow(view.frame(width: size.width, height: size.height)
+                    .background(Color(nsColor: .windowBackgroundColor)),
+                                 size: size, name: name + suffix, in: directory, dark: dark)
+            }
+            for pane in [SettingsView.Pane.dictation, .appStyles, .snippets, .rewrite] {
+                window("20-settings-\(pane.rawValue)", CGSize(width: 700, height: 760),
+                       SettingsView(environment: environment, pane: pane))
+            }
+            window("21-history", CGSize(width: 560, height: 520), HistoryView(environment: environment))
+            let transcriber = environment.fileTranscriber
+            let file = CGSize(width: 560, height: 460)
+            transcriber.debugPose(.idle)
+            window("22-transcribe", file, TranscribeFileView(transcriber: transcriber))
+            transcriber.debugPose(.working(fileName: "Interview with a very long file name that goes on and on 2026-12-29.m4a"))
+            window("23-transcribing", file, TranscribeFileView(transcriber: transcriber))
+            transcriber.debugPose(.done(fileName: "Interview.m4a", text: String(repeating: "So the first thing we looked at was the queue. ", count: 40)))
+            window("24-transcribed", file, TranscribeFileView(transcriber: transcriber))
+            transcriber.debugPose(.failed("Check that “notes.mov” plays in QuickTime Player, then try again."))
+            window("25-transcribe-failed", file, TranscribeFileView(transcriber: transcriber))
+        }
     }
 
     private static func save(_ view: some View, size: CGSize, name: String, in directory: URL) {
@@ -118,10 +187,11 @@ enum UIRenderHarness {
     /// Host the view for real and let it settle: geometry is measured, the surface
     /// springs to its size. Materials draw as their tint only (`cacheDisplay` doesn't
 /// composite the blur), which the near-black HUD fill makes close to the real thing.
-    private static func snapshotInWindow(_ view: some View, size: CGSize, name: String, in directory: URL) {
+    private static func snapshotInWindow(_ view: some View, size: CGSize, name: String, in directory: URL, dark: Bool? = nil) {
         let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -10_000, y: -10_000), size: size),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        if let dark { window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua) }
         window.contentView = NSHostingView(rootView: view)
         window.orderFrontRegardless()
         RunLoop.main.run(until: Date().addingTimeInterval(1.2))

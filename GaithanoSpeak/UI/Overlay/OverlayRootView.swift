@@ -47,6 +47,7 @@ struct OverlayRootView: View {
 /// shape; a level change inside one kind (a waveform frame) does not.
 private enum SurfaceKind: Hashable {
     case hidden, listening, thinking, typing, handoff, answer, notice
+    case rewriteMenu, rewriting, rewriteResult, rewriteNotice
 }
 
 private struct CenterSurface: View {
@@ -60,8 +61,18 @@ private struct CenterSurface: View {
         case .processing(.inserting): return .typing
         case .processing(.handingOff): return .handoff
         case .processing: return .thinking
-        case .notice: return .notice
-        case .idle, .blockedSecureInput, .answerPresented: return .hidden
+        case .notice where !coordinator.rewrite.isVisible: return .notice
+        case .notice, .idle, .blockedSecureInput, .answerPresented: return rewriteKind
+        }
+    }
+
+    private var rewriteKind: SurfaceKind {
+        switch coordinator.rewrite.state {
+        case .idle, .reading, .listening: .hidden
+        case .choosing: .rewriteMenu
+        case .rewriting, .replacing: .rewriting
+        case .presenting: .rewriteResult
+        case .notice: .rewriteNotice
         }
     }
 
@@ -85,6 +96,11 @@ private struct CenterSurface: View {
         case .handoff: HandoffCard(coordinator: coordinator)
         case .answer: AnswerCard(coordinator: coordinator)
         case .notice: NoticePill(state: coordinator.state)
+        case .rewriteMenu: RewriteMenuCard(rewrite: coordinator.rewrite)
+        case .rewriting: StatusPill(text: "Rewriting") { ThinkingDots() }
+        case .rewriteResult: RewriteResultCard(rewrite: coordinator.rewrite)
+        case .rewriteNotice:
+            if case let .notice(text) = coordinator.rewrite.state { NoticePill(state: .notice(.error(text))) }
         case .hidden: EmptyView()
         }
     }
@@ -174,6 +190,14 @@ private struct ListeningPill: View {
                     .background(Capsule().fill(GS.Palette.raise2))
                     .transition(.opacity.combined(with: .scale(scale: 0.8)))
             }
+            if coordinator.mode == .rewrite {
+                Label("Rewrite", systemImage: "pencil.line")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(GS.Palette.text1)
+                    .padding(.horizontal, 8)
+                    .frame(height: 22)
+                    .background(Capsule().fill(GS.Palette.raise2))
+            }
             if handsFree {
                 Text("Hands-free").font(GS.Typeface.caption).foregroundStyle(GS.Palette.text3)
             }
@@ -183,7 +207,8 @@ private struct ListeningPill: View {
         .animation(GS.Motion.grow, value: circled)
         .animation(GS.Motion.grow, value: coordinator.agentKeyed)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(coordinator.agentKeyed ? "Listening, for an agent"
+        .accessibilityLabel(coordinator.mode == .rewrite ? "Listening for your rewrite instructions"
+                            : coordinator.agentKeyed ? "Listening, for an agent"
                             : circled ? "Listening, region circled" : "Listening")
     }
 }

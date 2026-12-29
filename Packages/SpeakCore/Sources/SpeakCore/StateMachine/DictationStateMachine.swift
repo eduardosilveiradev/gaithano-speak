@@ -23,6 +23,9 @@ public enum UtteranceMode: Equatable, Sendable {
     /// thread: this mode's whole job is to deliver the utterance somewhere else and
     /// get out of the way.
     case handoff
+    /// The rewrite menu is open and this is the change, said aloud. The transcript goes
+    /// to the rewrite, never to the document.
+    case rewrite
 }
 
 /// Which async stage of processing is in flight.
@@ -110,6 +113,9 @@ public enum DictationState: Equatable, Sendable {
 public enum DictationEvent: Equatable, Sendable {
     case optionDown
     case optionUp
+    /// The chord went down while the rewrite menu was open. Starts an utterance the way
+    /// `optionDown` does, but what is said is an instruction for the rewrite.
+    case rewriteInstructionStarted
     case escPressed
     /// A non-Option key was pressed while Option was physically held — the user
     /// meant Option as a modifier (⌥←, ⌥e, ⌥⇥), not dictation.
@@ -198,6 +204,8 @@ public enum Effect: Equatable, Sendable {
     /// transcript; the coordinator cleans it on the way out — see
     /// `RecordingCoordinator.handOff(_:)` for why the model formatter is skipped.
     case handOffToClaudeCode(String)
+    /// Give the transcript to the rewrite that asked for it.
+    case rewriteInstruction(String)
     /// Take the answer panel off screen (visual only — the thread survives, so a
     /// follow-up question can continue the conversation).
     case hideAnswerPanel
@@ -300,11 +308,11 @@ public struct DictationStateMachine: Sendable {
         if event == .talkModifierEngaged || event == .regionSelected {
             // Never demote an already-upgraded utterance: Control and Shift arrive as
             // separate events, so a Control that lands after Shift must not undo it.
-            if state.isRecording, mode != .handoff { mode = .talk }
+            if state.isRecording, mode != .handoff, mode != .rewrite { mode = .talk }
             return []
         }
         if case .handoffModifierEngaged = event {
-            if state.isRecording { mode = .handoff }
+            if state.isRecording, mode != .rewrite { mode = .handoff }
             return []
         }
 
@@ -347,6 +355,8 @@ public struct DictationStateMachine: Sendable {
         switch event {
         case .optionDown:
             return beginCapture(as: .dictate)
+        case .rewriteInstructionStarted:
+            return beginCapture(as: .rewrite)
         default:
             return []
         }
@@ -547,6 +557,10 @@ public struct DictationStateMachine: Sendable {
                 // had something to do with this.
                 state = .processing(.inserting)
                 return [.handOffToClaudeCode(trimmed)] + dismissAnswer() + [.endTalkThread]
+            case .rewrite:
+                // The rewrite has its own state from here; this reducer is free again.
+                state = restingState
+                return [.rewriteInstruction(trimmed)]
             }
 
         case .transcriptFailed where phase == .transcribing:
@@ -635,6 +649,8 @@ public struct DictationStateMachine: Sendable {
         case .optionDown where !secureInputActive:
             // Start a new (provisional) dictation, dismissing the notice.
             return beginCapture(as: .dictate)
+        case .rewriteInstructionStarted where !secureInputActive:
+            return beginCapture(as: .rewrite)
         default:
             return []
         }

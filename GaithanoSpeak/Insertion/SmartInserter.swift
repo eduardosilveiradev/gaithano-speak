@@ -12,14 +12,21 @@ struct SmartInserter: TextInserter {
     private let paste = PasteboardInserter()
 
     func insert(_ text: String) async throws {
+        try await insert(text, onlyIf: { true })
+    }
+
+    /// Insert only if `stillRight` holds at the moment the text goes in. Throws
+    /// `InsertionError.targetChanged` otherwise, with nothing typed.
+    func insert(_ text: String, onlyIf stillRight: () -> Bool) async throws {
         let signpost = Log.signposter
         let state = signpost.beginInterval("insert")
         defer { signpost.endInterval("insert", state) }
 
         if text.count <= Self.keystrokeThreshold {
+            guard stillRight() else { throw InsertionError.targetChanged }
             try await keystroke.insert(text)
         } else {
-            try await paste.insert(text)
+            try await paste.insert(text, onlyIf: stillRight)
         }
     }
 

@@ -41,4 +41,5 @@ enum InsertionError: Error {
     case noEventSource
     case eventCreationFailed
     case pasteFailed
+    case targetChanged
 }

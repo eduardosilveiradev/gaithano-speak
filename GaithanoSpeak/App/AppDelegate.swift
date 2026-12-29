@@ -19,6 +19,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// A recording opened with this app from Finder.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let file = urls.first(where: \.isFileURL) else { return }
+        environment.showTranscriber(file)
+    }
+
     /// Normal termination takes the conversation's screenshots and tool log with it.
     /// A crash can't, which is why `startMonitoring` also purges at launch.
     func applicationWillTerminate(_ notification: Notification) {

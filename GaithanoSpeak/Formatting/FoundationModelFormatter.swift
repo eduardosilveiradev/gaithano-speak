@@ -45,23 +45,28 @@ final class FoundationModelFormatter {
     }
 
     func format(_ raw: String, hints: FormattingHints) async throws -> FormattedResult {
+        let text = try await complete(system: PromptBuilder.instructions,
+                                      prompt: PromptBuilder.prompt(for: raw, hints: hints),
+                                      timeout: timeout)
+        return FormattedResult(text: text, formatter: .foundationModel)
+    }
+
+    func complete(system: String, prompt: String, timeout: TimeInterval) async throws -> String {
         guard Self.isAvailable() else { throw FormattingError.unavailable }
 
         let signpost = Log.signposter
         let state = signpost.beginInterval("format")
         defer { signpost.endInterval("format", state) }
 
-        let prompt = PromptBuilder.prompt(for: raw, hints: hints)
-        let instructions = PromptBuilder.instructions
         do {
             let text = try await withTimeout(seconds: timeout) {
-                let session = LanguageModelSession(instructions: instructions)
+                let session = LanguageModelSession(instructions: system)
                 let response = try await session.respond(to: prompt)
                 return response.content
             }
             let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleaned.isEmpty else { throw FormattingError.underlying("empty result") }
-            return FormattedResult(text: cleaned, formatter: .foundationModel)
+            return cleaned
         } catch is TimeoutError {
             throw FormattingError.timedOut
         } catch let e as FormattingError {

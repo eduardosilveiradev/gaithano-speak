@@ -18,6 +18,13 @@ struct LocalServerFormatter {
     var timeout: TimeInterval = 20
 
     func format(_ raw: String, hints: FormattingHints, config: Config) async throws -> FormattedResult {
+        let text = try await complete(system: PromptBuilder.instructions,
+                                      prompt: PromptBuilder.prompt(for: raw, hints: hints),
+                                      maxTokens: 512, config: config)
+        return FormattedResult(text: text, formatter: .localServer)
+    }
+
+    func complete(system: String, prompt: String, maxTokens: Int, config: Config) async throws -> String {
         guard let base = TextRepair.normalizedOpenAIBase(config.endpoint),
               let url = URL(string: base + "/chat/completions") else {
             throw FormattingError.underlying("invalid local server URL")
@@ -25,11 +32,11 @@ struct LocalServerFormatter {
 
         var payload: [String: Any] = [
             "messages": [
-                ["role": "system", "content": PromptBuilder.instructions],
-                ["role": "user", "content": PromptBuilder.prompt(for: raw, hints: hints)],
+                ["role": "system", "content": system],
+                ["role": "user", "content": prompt],
             ],
             "temperature": 0.2,
-            "max_tokens": 512,
+            "max_tokens": maxTokens,
             "stream": false,
         ]
         let model = config.model.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -77,6 +84,6 @@ struct LocalServerFormatter {
         // Reasoning models (Qwen3, DeepSeek-R1) prepend a <think> scratchpad — drop it.
         let cleaned = TextRepair.stripReasoningTags(content)
         guard !cleaned.isEmpty else { throw FormattingError.underlying("empty result") }
-        return FormattedResult(text: cleaned, formatter: .localServer)
+        return cleaned
     }
 }

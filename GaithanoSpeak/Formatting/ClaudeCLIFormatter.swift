@@ -63,6 +63,19 @@ struct ClaudeCLIFormatter {
     func format(_ raw: String,
                 hints: FormattingHints,
                 config: Config) async throws -> FormattedResult {
+        let text = try await complete(system: PromptBuilder.instructions,
+                                      prompt: PromptBuilder.prompt(for: raw, hints: hints),
+                                      config: config)
+        guard !isRunaway(text, from: raw) else {
+            Log.format.error("claude CLI returned \(text.count, privacy: .public) chars for \(raw.count, privacy: .public) — discarding")
+            throw FormattingError.underlying("implausible formatter output")
+        }
+        return FormattedResult(text: text, formatter: .claude)
+    }
+
+    /// One prompt, one reply. `prompt` must begin with a letter: it is an argument, and
+    /// a leading dash would make it a flag.
+    func complete(system: String, prompt: String, config: Config) async throws -> String {
         guard let executable = Self.resolve(config) else {
             throw FormattingError.underlying("claude CLI not found")
         }
@@ -70,15 +83,13 @@ struct ClaudeCLIFormatter {
         let arguments = [
             "-p",
             "--model", config.model.isEmpty ? Self.defaultModel : config.model,
-            "--system-prompt", PromptBuilder.instructions,
+            "--system-prompt", system,
             "--strict-mcp-config",
             "--mcp-config", #"{"mcpServers":{}}"#,
             "--setting-sources", "",
             "--allowed-tools", "",
             "--disable-slash-commands",
-            // The prompt always begins with a letter (`PromptBuilder` ends with the
-            // "Dictation to clean up:" block), so it can't be mistaken for a flag.
-            PromptBuilder.prompt(for: raw, hints: hints),
+            prompt,
         ]
 
         let signpost = Log.signposter
@@ -92,11 +103,7 @@ struct ClaudeCLIFormatter {
 
         let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw FormattingError.underlying("empty result") }
-        guard !isRunaway(text, from: raw) else {
-            Log.format.error("claude CLI returned \(text.count, privacy: .public) chars for \(raw.count, privacy: .public) — discarding")
-            throw FormattingError.underlying("implausible formatter output")
-        }
-        return FormattedResult(text: text, formatter: .claude)
+        return text
     }
 
     /// Whether the model wrote something other than a cleaned-up utterance.

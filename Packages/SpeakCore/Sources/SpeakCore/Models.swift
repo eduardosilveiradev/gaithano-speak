@@ -84,17 +84,26 @@ public struct FormattingHints: Equatable, Sendable {
     public var precedingText: String?
     /// Text immediately AFTER the cursor, if any.
     public var followingText: String?
+    /// How the user wants text written in the target app (`AppStyle.directive`).
+    public var styleDirective: String?
+    /// Snippet triggers in this transcript. They are swapped for their text afterwards,
+    /// so the model has to leave them as they were said.
+    public var keepPhrases: [String]
 
     public init(vocabulary: [String] = [],
                 targetBundleID: String? = nil,
                 allowStructure: Bool = true,
                 precedingText: String? = nil,
-                followingText: String? = nil) {
+                followingText: String? = nil,
+                styleDirective: String? = nil,
+                keepPhrases: [String] = []) {
         self.vocabulary = vocabulary
         self.targetBundleID = targetBundleID
         self.allowStructure = allowStructure
         self.precedingText = precedingText
         self.followingText = followingText
+        self.styleDirective = styleDirective
+        self.keepPhrases = keepPhrases
     }
 
     public static let none = FormattingHints()

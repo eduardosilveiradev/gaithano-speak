@@ -114,6 +114,46 @@ struct AnthropicAPIFormatter {
         }
         body.merge(thinking) { $1 }
 
+        let message = try await send(body, apiKey: apiKey)
+        // Checked by name, not by `stop_reason` alone: the tool is the only one offered,
+        // but a call to anything else is a malformed reply, never a handoff.
+        if offerHandoff, message.content.contains(where: { $0.type == "tool_use" && $0.name == AgentHandoff.toolName }) {
+            return .agentHandoff
+        }
+        // A forced reply carries the dictation in `type_text`'s argument, and any prose
+        // around it is the model talking to itself: dropped, never typed.
+        let typed = message.content.first { $0.type == "tool_use" && $0.name == AgentHandoff.typeToolName }
+        let text = (forced ? (typed?.input?.text ?? "") : message.content
+            .filter { $0.type == "text" }
+            .compactMap(\.text)
+            .joined())
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw FormattingError.underlying("empty result") }
+        // Same backstop as the CLI: 3× the input means the model broke character.
+        guard text.count <= max(120, raw.count * 3) else {
+            Log.format.error("Anthropic API returned \(text.count, privacy: .public) chars for \(raw.count, privacy: .public), discarding")
+            throw FormattingError.underlying("implausible formatter output")
+        }
+        return .text(FormattedResult(text: text, formatter: .claude))
+    }
+
+    /// One plain question and its text, for a rewrite: no tools, no dictation rules.
+    func complete(system: String, prompt: String, model alias: String, apiKey: String) async throws -> String {
+        let model = Self.modelID(for: alias)
+        var body: [String: Any] = [
+            "model": model,
+            "max_tokens": 16_000,
+            "system": system,
+            "messages": [["role": "user", "content": prompt]],
+        ]
+        body.merge(Self.thinkingFields(for: model)) { $1 }
+        return try await send(body, apiKey: apiKey).content
+            .filter { $0.type == "text" }.compactMap(\.text).joined()
+    }
+
+    /// Send a request and return a reply that is whole: an error, a refusal or a reply
+    /// cut off at the token limit all throw.
+    private func send(_ body: [String: Any], apiKey: String) async throws -> Message {
         var request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
@@ -144,26 +184,7 @@ struct AnthropicAPIFormatter {
         guard message.stop_reason != "max_tokens" else {
             throw FormattingError.underlying("Anthropic API reply was cut off")
         }
-        // Checked by name, not by `stop_reason` alone: the tool is the only one offered,
-        // but a call to anything else is a malformed reply, never a handoff.
-        if offerHandoff, message.content.contains(where: { $0.type == "tool_use" && $0.name == AgentHandoff.toolName }) {
-            return .agentHandoff
-        }
-        // A forced reply carries the dictation in `type_text`'s argument, and any prose
-        // around it is the model talking to itself: dropped, never typed.
-        let typed = message.content.first { $0.type == "tool_use" && $0.name == AgentHandoff.typeToolName }
-        let text = (forced ? (typed?.input?.text ?? "") : message.content
-            .filter { $0.type == "text" }
-            .compactMap(\.text)
-            .joined())
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { throw FormattingError.underlying("empty result") }
-        // Same backstop as the CLI: 3× the input means the model broke character.
-        guard text.count <= max(120, raw.count * 3) else {
-            Log.format.error("Anthropic API returned \(text.count, privacy: .public) chars for \(raw.count, privacy: .public), discarding")
-            throw FormattingError.underlying("implausible formatter output")
-        }
-        return .text(FormattedResult(text: text, formatter: .claude))
+        return message
     }
 
     private struct Message: Decodable {

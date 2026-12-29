@@ -8,7 +8,10 @@ struct HistoryView: View {
         VStack(spacing: 0) {
             statsHeader
             Divider()
-            if environment.history.isEmpty {
+            if environment.history.isEmpty && !environment.historySearch.isEmpty {
+                ContentUnavailableView.search(text: environment.historySearch)
+                    .frame(maxHeight: .infinity)
+            } else if environment.history.isEmpty {
                 ContentUnavailableView("No dictations yet",
                                        systemImage: "text.bubble",
                                        description: Text("Hold your dictation key and speak to get started."))
@@ -26,6 +29,7 @@ struct HistoryView: View {
         }
         .frame(width: 560, height: 520)
         .onAppear { environment.refreshHistory() }
+        .onChange(of: environment.historySearch) { environment.refreshHistory() }
     }
 
     private var statsHeader: some View {
@@ -34,6 +38,9 @@ struct HistoryView: View {
             stat("\(environment.stats.totalWords)", "words")
             stat(String(format: "%.0f", environment.stats.averageWPM), "avg wpm")
             Spacer()
+            TextField("Search history", text: $environment.historySearch)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 200)
         }
         .padding()
     }
