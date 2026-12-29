@@ -98,15 +98,16 @@ final class RewriteController {
                 }
             }
         case let .replaceSelection(text):
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == sourcePID,
-                  SelectionReader.canReplace(session.selection) else {
-                send(.replaceUnsafe)
-                return
-            }
-            workTask = Task { [weak self, inserter] in
+            let original = session.selection
+            workTask = Task { [weak self, inserter, sourcePID] in
                 do {
-                    try await inserter.insert(text)
+                    try await inserter.insert(text, onlyIf: {
+                        NSWorkspace.shared.frontmostApplication?.processIdentifier == sourcePID
+                            && SelectionReader.canReplace(original)
+                    })
                     self?.send(.replaced)
+                } catch InsertionError.targetChanged {
+                    self?.send(.replaceUnsafe)
                 } catch {
                     Log.insert.error("Rewrite insert failed: \(error.localizedDescription, privacy: .public)")
                     self?.send(.replaceUnsafe)

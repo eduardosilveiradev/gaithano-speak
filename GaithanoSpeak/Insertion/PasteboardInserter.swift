@@ -11,7 +11,16 @@ struct PasteboardInserter: TextInserter {
     private static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
 
     func insert(_ text: String) async throws {
-        try await ClipboardLoan.exclusively { try await paste(text) }
+        try await insert(text, onlyIf: { true })
+    }
+
+    /// `stillRight` is asked once the clipboard is ours and nothing else can run before
+    /// the paste. Asked any earlier, the user could change apps during the wait.
+    func insert(_ text: String, onlyIf stillRight: () -> Bool) async throws {
+        try await ClipboardLoan.exclusively {
+            guard stillRight() else { throw InsertionError.targetChanged }
+            try await paste(text)
+        }
     }
 
     private func paste(_ text: String) async throws {

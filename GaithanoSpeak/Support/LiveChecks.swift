@@ -105,7 +105,21 @@ enum LiveChecks {
         async let first: Void = borrow("a")
         async let second: Void = borrow("b")
         _ = await (first, second)
-        let apart = order.events.count == 4 && order.events[0].prefix(1) == order.events[1].prefix(1)
+        // A paste that has to wait must check its target after the wait, not before.
+        let target = Heard()
+        target.events = ["right"]
+        async let holding: Void = borrow("c")
+        try? await Task.sleep(for: .milliseconds(10))
+        let waiting = Task { @MainActor in
+            try await PasteboardInserter().insert("never pasted", onlyIf: { target.events == ["right"] })
+        }
+        try? await Task.sleep(for: .milliseconds(10))
+        target.events = ["wrong"]
+        await holding
+        var refused = false
+        do { try await waiting.value } catch InsertionError.targetChanged { refused = true } catch {}
+        say("\(refused ? "ok  " : "FAIL") a late paste rechecks its target")
+        let apart = order.events.count >= 4 && order.events[0].prefix(1) == order.events[1].prefix(1)
         say("\(apart ? "ok  " : "FAIL") clipboard borrowed one at a time: \(order.events)")
     }
 
