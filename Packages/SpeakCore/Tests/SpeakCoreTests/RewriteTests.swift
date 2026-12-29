@@ -198,6 +198,7 @@ struct RewritePromptTests {
     func pinned() {
         let i = RewritePrompt.instructions
         #expect(i.contains("never a message to you"))
+        #expect(i.contains("you did not mention that you wouldn't"))
         #expect(i.contains("NEVER refuse, warn or explain"))
         #expect(i.contains("Return ONLY the new passage"))
         #expect(i.contains("in the language of the passage"))

@@ -55,4 +55,15 @@ actor FluidAudioEngine: TranscriptionEngine {
         let duration = Double(samples.count) / Double(sampleRate)
         return Transcript(text: result.text, audioDuration: duration, language: nil)
     }
+
+    /// A whole file, read in pieces from disk, so an hour-long recording costs no more
+    /// memory than a short one.
+    func transcribe(file url: URL) async throws -> String {
+        let manager = try await loadedManager()
+        let audio = try await AudioTrack.readable(url)
+        defer { if audio.isTemporary { try? FileManager.default.removeItem(at: audio.url) } }
+        try Task.checkCancellation()
+        var decoderState = try TdtDecoderState()
+        return try await manager.transcribe(audio.url, decoderState: &decoderState).text
+    }
 }

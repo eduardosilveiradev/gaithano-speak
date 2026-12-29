@@ -1,6 +1,6 @@
 # Gaithano Speak — Manual Verification Checklist
 
-Automated tests cover the pure logic (`swift test` in `Packages/SpeakCore`, 376 tests).
+Automated tests cover the pure logic (`swift test` in `Packages/SpeakCore`, 416 tests).
 Everything below needs a human because it touches TCC, the event tap, the
 pasteboard, and cross-app focus — none of which CI can honestly exercise.
 
@@ -134,6 +134,28 @@ key (formatter set to Claude) and the `claude` CLI installed.
 - [ ] When a run finishes, its steps fold into one "N steps" row above the result; clicking it opens and closes them
 - [ ] "Agent, change the effort to medium" in T3 Code → it opens the model menu and the click on Medium selects it (real mouse click, not an accessibility press); your own pointer ends up where you left it
 - [ ] The arrow goes away when the run ends or is stopped; Reduce Motion fades it between points
+
+## Rewrite
+`--check-keys`, `--check-rewrites` and `--live-rewrite <style id>` cover the keys, the model and replacing text in TextEdit. These need a person.
+- [ ] Select a sentence in TextEdit, ⌃⌘R → the menu opens with the start of the sentence; 1–9, ↑ ↓ ↩ and esc work; the text changes in place and ⌘Z brings it back
+- [ ] ⌃⌘R with nothing selected → "Select some text first"
+- [ ] With the menu open, hold left ⌃⌥ and say "make it shorter" → the pill shows "Rewrite", and the text is shortened, not typed over with your words
+- [ ] With the menu open, type a letter or click elsewhere → the menu closes and the letter is typed
+- [ ] Right-click selected text in TextEdit, Notes and Safari → Services → Rewrite with Gaithano Speak → the same menu, and the text changes in place
+- [ ] Rewrite text on a web page you can't edit → a card with the result; ⌘C copies it, esc closes
+- [ ] Rewrite in Slack and VS Code → either in place or on the card; the clipboard is what it was before
+- [ ] VS Code with nothing selected → "Select some text first", never a rewrite of the line
+- [ ] Click into other text while it is rewriting → the card, not a paste over the wrong words
+- [ ] Settings › Rewrite: record a shortcut for one style → it rewrites with no menu; ⌃⌥ combinations and ones already in use are refused with the reason
+- [ ] Turn a shortcut off, quit, reopen → still off
+
+## Snippets, app styles, files
+- [ ] Add "my address", dictate only that → the address, exactly as written
+- [ ] Say it inside a sentence → the rest is cleaned up and the address is in place
+- [ ] Style Messages as very casual and Mail as formal → the same sentence reads differently in each
+- [ ] ⌃⌘V types the last dictation again; so does the menu bar item
+- [ ] Transcribe an .m4a, an .mp3 and a .mov, by dropping them, from the menu bar and with Finder's Open With
+- [ ] Search History for a word only in the raw transcript → it is found
 
 ## Circle to ask
 Needs Screen Recording.

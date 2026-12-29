@@ -20,6 +20,7 @@ enum GaithanoSpeakMain {
         signal(SIGPIPE, SIG_IGN)
         #if DEBUG
         UIRenderHarness.runIfRequested()        // never returns when asked to render
+        LiveChecks.runIfRequested()             // never returns when asked to check
         #endif
         GaithanoSpeakApp.main()
     }
@@ -71,6 +72,11 @@ struct MenuContent: View {
     var body: some View {
         Group {
             Text(statusLine)
+
+            Divider()
+
+            Button("Paste Last Dictation") { environment.coordinator.pasteLastDictation() }
+            Button("Transcribe a File…") { environment.showTranscriber() }
 
             Divider()
 

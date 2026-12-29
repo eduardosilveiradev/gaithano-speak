@@ -11,6 +11,8 @@ final class AppEnvironment {
     let engine: FluidAudioEngine
     let modelManager: ModelManager
     let coordinator: RecordingCoordinator
+    let fileTranscriber: FileTranscriber
+    @ObservationIgnored private var rewriteService: RewriteService?
 
     private let settingsStore = SettingsStore()
     private let hotkeyMonitor = HotkeyMonitor()
@@ -62,6 +64,9 @@ final class AppEnvironment {
 
     /// Recent dictations for the history view (refreshed on demand).
     var history: [DictationRecord] = []
+    /// What the history window is narrowed to. Here rather than in the view, so reopening
+    /// the window reloads the list the search field describes.
+    var historySearch = ""
     var dictionaryEntries: [DictionaryEntry] = []
     /// Terms the learner wants a decision on. Spelling substitutions only —
     /// casing fixes promote themselves and never appear here.
@@ -86,14 +91,16 @@ final class AppEnvironment {
         updateSetting(\.hasCompletedOnboarding, true)
     }
 
-    init() {
+    /// `preview` is for `UIRenderHarness`: it never opens the user's database.
+    init(preview: Bool = false) {
         // Database (fall back to in-memory if the disk store can't open).
-        let db = (try? AppDatabase.onDisk()) ?? (try! AppDatabase.inMemory())
+        let db = (preview ? nil : try? AppDatabase.onDisk()) ?? (try! AppDatabase.inMemory())
         self.database = db
 
         let engine = FluidAudioEngine()
         self.engine = engine
         self.modelManager = ModelManager(engine: engine)
+        self.fileTranscriber = FileTranscriber(engine: engine)
 
         let loaded = settingsStore.load()
         self.settings = loaded
@@ -140,6 +147,7 @@ final class AppEnvironment {
     /// Whether the centre overlay has anything to show.
     private var overlayVisible: Bool {
         coordinator.state.showsOverlay || coordinator.showsAnswerPanel || coordinator.lassoPhase != .none
+            || coordinator.rewrite.isVisible
     }
 
     /// Window placement and the hotkey's licences. The views inside observe the
@@ -159,6 +167,11 @@ final class AppEnvironment {
     func startMonitoring() {
         hotkeyMonitor.start()
         secureWatcher.start()
+        let service = RewriteService { [weak self] text in
+            self?.coordinator.requestRewrite(.requestedWithText(text))
+        }
+        service.register()
+        rewriteService = service
         // The spec's "delete expired data on the next launch if an earlier shutdown
         // couldn't". A crash mid-run is exactly when screenshots get left on disk, and
         // it is also the case where nothing else will ever come back for them.
@@ -191,7 +204,7 @@ final class AppEnvironment {
     // MARK: - Data actions
 
     func refreshHistory() {
-        history = (try? database.recentDictations()) ?? []
+        history = (try? database.recentDictations(search: historySearch)) ?? []
         stats = (try? database.aggregateStats()) ?? AggregateStats()
     }
 
@@ -241,5 +254,15 @@ final class AppEnvironment {
     func deleteDictation(id: Int64) {
         try? database.deleteDictation(id: id)
         refreshHistory()
+    }
+
+    // MARK: - Files
+
+    func showTranscriber(_ file: URL? = nil) {
+        if let file { fileTranscriber.transcribe(file) }
+        WindowManager.present(id: "transcribe", title: "Transcribe a File",
+                              size: NSSize(width: 560, height: 460)) {
+            TranscribeFileView(transcriber: fileTranscriber)
+        }
     }
 }

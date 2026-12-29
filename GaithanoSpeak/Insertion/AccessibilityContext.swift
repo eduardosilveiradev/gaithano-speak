@@ -156,6 +156,24 @@ enum AccessibilityContext {
     /// is no selection or the app doesn't expose one. Talk uses this to ground a
     /// question like "what does this mean?" in whatever the user highlighted.
     static func selectedText() -> String? {
+        guard let selected = rawSelectedText() else { return nil }
+        let trimmed = selected.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Whether the focused element is one the user can type in. A page or a message in a
+    /// chat log has a selection too, and pasting there does nothing.
+    static func focusedElementIsEditable() -> Bool {
+        guard PermissionsService.accessibilityGranted, let element = focusedElement() else { return false }
+        return [kAXSelectedTextAttribute, kAXValueAttribute].contains { attribute in
+            var settable = DarwinBoolean(false)
+            return AXUIElementIsAttributeSettable(element, attribute as CFString, &settable) == .success
+                && settable.boolValue
+        }
+    }
+
+    /// The selection exactly as it is, spaces and line breaks included.
+    static func rawSelectedText() -> String? {
         guard PermissionsService.accessibilityGranted else { return nil }
 
         guard let element = focusedElement() else { return nil }
@@ -164,11 +182,10 @@ enum AccessibilityContext {
         guard AXUIElementCopyAttributeValue(element,
                                             kAXSelectedTextAttribute as CFString,
                                             &selectedRef) == .success,
-              let selected = selectedRef as? String else {
+              let selected = selectedRef as? String, !selected.isEmpty else {
             return nil
         }
-        let trimmed = selected.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        return selected
     }
 
     /// Screen bounds of the text insertion caret, in Core Graphics global coordinates

@@ -8,10 +8,15 @@ struct SettingsView: View {
     @State private var launchAtLogin = LaunchAtLogin.isEnabled
     @State private var serverTest: String?
     @State private var speechTestRunning = false
-    @State private var pane: Pane = .dictation
+    @State private var pane: Pane
+
+    init(environment: AppEnvironment, pane: Pane = .dictation) {
+        self.environment = environment
+        _pane = State(initialValue: pane)
+    }
 
     enum Pane: String, CaseIterable, Identifiable {
-        case general, dictation, formatting, circle, agents, speech, dictionary
+        case general, dictation, formatting, appStyles, snippets, rewrite, circle, agents, speech, dictionary
         var id: String { rawValue }
 
         var title: String {
@@ -19,6 +24,9 @@ struct SettingsView: View {
             case .general: "General"
             case .dictation: "Dictation"
             case .formatting: "Formatting"
+            case .appStyles: "App styles"
+            case .snippets: "Snippets"
+            case .rewrite: "Rewrite"
             case .circle: "Circle to ask"
             case .agents: "Agents"
             case .speech: "Speech"
@@ -31,6 +39,9 @@ struct SettingsView: View {
             case .general: "gearshape"
             case .dictation: "mic"
             case .formatting: "text.alignleft"
+            case .appStyles: "macwindow.on.rectangle"
+            case .snippets: "text.insert"
+            case .rewrite: "pencil.line"
             case .circle: "circle.dashed"
             case .agents: "square.grid.2x2"
             case .speech: "speaker.wave.2"
@@ -58,6 +69,9 @@ struct SettingsView: View {
         case .general: generalPane
         case .dictation: dictationPane
         case .formatting: formattingPane
+        case .appStyles: AppStylesPane(environment: environment)
+        case .snippets: SnippetsPane(environment: environment)
+        case .rewrite: RewritePane(environment: environment)
         case .circle: circlePane
         case .agents: agentsPane
         case .speech: speechSection
@@ -86,6 +100,16 @@ struct SettingsView: View {
             LabeledContent("Hold to talk") { ShortcutKeys() }
             Toggle("Double-tap for hands-free", isOn: bind(\.handsFreeEnabled))
             Text("Listening starts the instant you press the keys, so other apps’ shortcuts on left ⌃⌥ start it too. Press esc, or don’t speak, and nothing happens.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        Section {
+            LabeledContent("Paste the last dictation") {
+                ShortcutRecorder(environment: environment, shortcut: environment.settings.pasteLastShortcut,
+                                 action: .pasteLast) {
+                    environment.updateSetting(\.pasteLastShortcut, $0)
+                }
+            }
+            Text("Types your most recent dictation again, for when it went to the wrong place.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         Section("While you talk") {

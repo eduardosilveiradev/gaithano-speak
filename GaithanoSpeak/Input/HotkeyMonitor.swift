@@ -20,6 +20,10 @@ enum HotkeyEvent: Sendable {
     case lassoEnded(CGPoint)
     /// Shift went down while the dictation chord is held: send this one to an agent.
     case agentKeyPressed
+    /// One of the user's own shortcuts.
+    case shortcut(ShortcutAction)
+    /// Keys and clicks while the rewrite menu is open.
+    case rewriteMenu(RewriteSession.Event)
 }
 
 /// The keyboard half of the Agent Mode approval gate.
@@ -72,6 +76,9 @@ final class HotkeyMonitor: @unchecked Sendable {
     private var lassoArmed = false      // a recording is live — enables drawing with the mouse
     private var lassoHandsFree = false  // that recording is hands-free: ⌥ must be held to draw
     private var drawing = false         // a stroke is in progress
+    private var shortcuts: [(shortcut: KeyShortcut, action: ShortcutAction)] = []
+    private var rewriteMenuOpen = false // enables ↑ ↓ ↩ and 1–9
+    private var rewriteBusy = false     // a rewrite is on screen in any form — enables Esc
 
     /// Called on the main actor for each hotkey event.
     var onEvent: (@Sendable (HotkeyEvent) -> Void)?
@@ -86,6 +93,11 @@ final class HotkeyMonitor: @unchecked Sendable {
     private static let kA: Int64 = 0
     private static let kY: Int64 = 16
     private static let kN: Int64 = 45
+    private static let kUp: Int64 = 126
+    private static let kDown: Int64 = 125
+    private static let kKeypadEnter: Int64 = 76
+    /// 1–9 along the top row, by position, so they work on layouts that need Shift there.
+    private static let digits: [Int64] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
 
     /// Every modifier that makes a keypress something other than a bare letter.
     /// `.maskNonCoalesced` and friends are always set on a real event, so testing
@@ -122,6 +134,18 @@ final class HotkeyMonitor: @unchecked Sendable {
     /// belongs to the user; a stroke already in progress is allowed to finish.
     func setLassoArmed(_ armed: Bool, handsFree: Bool) {
         lock.lock(); lassoArmed = armed; lassoHandsFree = handsFree; lock.unlock()
+    }
+
+    /// The user's shortcuts. Pass none to let every key through, as while one is being
+    /// recorded in Settings.
+    func setShortcuts(_ new: [(shortcut: KeyShortcut, action: ShortcutAction)]) {
+        lock.lock(); shortcuts = new; lock.unlock()
+    }
+
+    /// Whether the rewrite menu is open, which takes the arrows, Return and the number
+    /// keys, and whether a rewrite is on screen at all, which takes Esc.
+    func setRewrite(menuOpen: Bool, busy: Bool) {
+        lock.lock(); rewriteMenuOpen = menuOpen; rewriteBusy = busy; lock.unlock()
     }
 
     func start() {
@@ -185,7 +209,7 @@ final class HotkeyMonitor: @unchecked Sendable {
     }
 
     // Called from the C callback (on the tap thread).
-    fileprivate func handle(type: CGEventType, event: CGEvent) -> Bool {
+    func handle(type: CGEventType, event: CGEvent) -> Bool {
         // Re-enable if the system disabled our tap (timeout / user input).
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let port = tapPort { CGEvent.tapEnable(tap: port, enable: true) }
@@ -203,6 +227,9 @@ final class HotkeyMonitor: @unchecked Sendable {
         let isActive = self.active
         let hasPanel = self.panelPresented
         let hasApproval = self.approvalPending
+        let shortcuts = self.shortcuts
+        let menuOpen = self.rewriteMenuOpen
+        let hasRewrite = self.rewriteBusy
         lock.unlock()
 
         if type == .flagsChanged {
@@ -233,11 +260,27 @@ final class HotkeyMonitor: @unchecked Sendable {
             // beside a waiting approval would answer "allow all". An agent's Esc or Y
             // would likewise cancel the user's recording or approve its own request.
             if event.getIntegerValueField(.eventSourceUnixProcessID) != 0 { return false }
+            let repeated = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            if let hit = shortcuts.first(where: { Self.matches($0.shortcut, keyCode: keyCode, flags: event.flags) }) {
+                if !repeated { emit(.shortcut(hit.action)) }
+                return true
+            }
             if keyCode == Self.kEsc {
-                if isActive || hasPanel || hasApproval {
+                if isActive || hasPanel || hasApproval || hasRewrite {
                     emit(.escPressed)
                     return true // consume Esc while active or showing an answer
                 }
+                return false
+            }
+            // The rewrite menu's keys, bare only. Anything else means the user went back
+            // to their document: the menu closes and the key goes where it was meant.
+            if menuOpen && !wasHeld {
+                if event.flags.isDisjoint(with: Self.modifierMask.subtracting(.maskSecondaryFn)),
+                   let choice = Self.menuEvent(for: keyCode) {
+                    if !repeated || keyCode == Self.kUp || keyCode == Self.kDown { emit(.rewriteMenu(choice)) }
+                    return true
+                }
+                emit(.rewriteMenu(.interrupted))
                 return false
             }
             // Answer-panel shortcuts. Consumed so they don't also reach the app
@@ -295,11 +338,14 @@ final class HotkeyMonitor: @unchecked Sendable {
         let handsFree = lassoHandsFree
         let chordHeld = activeChord != nil
         let inStroke = drawing
+        let menuOpen = rewriteMenuOpen
         lock.unlock()
 
         let point = event.location
         switch type {
         case .leftMouseDown:
+            // The menu takes no clicks itself, so a click is always for the app beneath.
+            if menuOpen { emit(.rewriteMenu(.interrupted)) }
             let optionHeld = event.flags.contains(.maskAlternate)
             guard armed, chordHeld || (handsFree && optionHeld) else { return false }
             lock.lock(); drawing = true; lock.unlock()
@@ -314,6 +360,26 @@ final class HotkeyMonitor: @unchecked Sendable {
             lock.lock(); drawing = false; lock.unlock()
             emit(.lassoEnded(point))
             return true
+        }
+    }
+
+    /// Exact modifiers: ⌃⇧⌘R is not ⌃⌘R. Fn and Caps Lock don't count.
+    private static func matches(_ shortcut: KeyShortcut, keyCode: Int64, flags: CGEventFlags) -> Bool {
+        guard Int64(shortcut.keyCode) == keyCode else { return false }
+        var held: KeyShortcut.Modifiers = []
+        if flags.contains(.maskControl) { held.insert(.control) }
+        if flags.contains(.maskAlternate) { held.insert(.option) }
+        if flags.contains(.maskShift) { held.insert(.shift) }
+        if flags.contains(.maskCommand) { held.insert(.command) }
+        return held == shortcut.modifiers
+    }
+
+    private static func menuEvent(for keyCode: Int64) -> RewriteSession.Event? {
+        switch keyCode {
+        case kUp: .moved(-1)
+        case kDown: .moved(1)
+        case kReturn, kKeypadEnter: .confirmed
+        default: digits.firstIndex(of: keyCode).map { .picked($0) }
         }
     }
 

@@ -63,6 +63,9 @@ final class RecordingCoordinator {
     /// Every agent run. Separate from the reducer on purpose: dictation never waits on
     /// a run, so the hotkey is free the moment one starts.
     let agents: AgentFleet
+    /// Rewriting selected text. Its own reducer too, but one at a time with dictation:
+    /// both type into the same place.
+    let rewrite = RewriteController()
     /// Which app was frontmost when the current utterance began. If an agent has moved
     /// focus by the time the text is ready, typing would land in the agent's window.
     private var captureFrontmostPID: pid_t?
@@ -171,24 +174,55 @@ final class RecordingCoordinator {
         recorder.prewarm()
         agents.settings = { [unowned self] in self.settings }
         agents.speak = { [weak self] text in self?.speakAgentAnswer(text) }
+        rewrite.settings = { [unowned self] in self.settings }
+        rewrite.vocabulary = { [unowned self] in self.dictionary.vocabularyHints }
+        rewrite.onChange = { [weak self] in
+            guard let self else { return }
+            self.updateHotkeyLicences()
+            self.onStateChange?(self.state)
+        }
+        hotkeyMonitor.setShortcuts(settings.shortcuts)
     }
 
     // MARK: - External inputs
 
     func handleHotkey(_ event: HotkeyEvent) {
         switch event {
-        case .chordDown: send(.optionDown)
+        case .chordDown:
+            switch rewrite.state {
+            case .choosing:
+                // The menu is open: what is said next is the change, not dictation.
+                rewrite.send(.instructionStarted)
+                send(.rewriteInstructionStarted)
+                // A password field, say, refused the microphone.
+                if !state.isRecording { rewrite.send(.instructionAbandoned) }
+            case .replacing:
+                break
+            case .presenting:
+                // A finished rewrite is only on the card, so dictating leaves it there.
+                send(.optionDown)
+            default:
+                // Dictation wins over a rewrite in progress. The selected text hasn't
+                // been touched, so dropping the rewrite loses nothing.
+                rewrite.send(.dismissed)
+                send(.optionDown)
+            }
         case .chordUp: send(.optionUp)
         case .otherKeyWhileOptionHeld: send(.otherKeyWhileOptionHeld)
         case .escPressed:
             // Esc belongs to dictation, the handoff card and the answer panel. It never
             // stops an agent: those run in the corner, out of the way, and are stopped
             // from there.
-            send(.escPressed)
+            let dictating = state.isRecording || state.isProcessing
+            if rewrite.takesEsc && !dictating { rewrite.send(.dismissed) } else { send(.escPressed) }
         case .copyAnswer:
             // The handoff card borrows the panel's keys for esc and ⌘↩ only; ⌘C there
             // would copy a stale answer over the user's clipboard.
             guard state != .processing(.handingOff) else { return }
+            if rewrite.state == .presenting {
+                SmartInserter.copyToClipboard(rewrite.session.result)
+                return
+            }
             SmartInserter.copyToClipboard(answerText)
         case let .lassoBegan(point):
             lassoFadeTask?.cancel()
@@ -200,17 +234,67 @@ final class RecordingCoordinator {
             if let last = lassoPoints.last, hypot(point.x - last.x, point.y - last.y) < 1.5 { return }
             lassoPoints.append(point)
         case .agentKeyPressed:
-            if state.isRecording && settings.agentHandoffEnabled { agentKeyed = true }
+            if state.isRecording && mode != .rewrite && settings.agentHandoffEnabled { agentKeyed = true }
         case let .lassoEnded(point):
             lassoPoints.append(point)
             finishLasso()
         case .insertAnswer:
             if state == .processing(.handingOff) {
                 send(.typeInsteadRequested)
+            } else if rewrite.state == .presenting {
+                rewrite.send(.insertRequested)
             } else {
                 insertAnswerAtCursor()
             }
+        case .shortcut(.rewrite):
+            requestRewrite(.requested)
+        case let .shortcut(.rewriteWith(styleID)):
+            requestRewrite(.requestedStyle(styleID))
+        case .shortcut(.pasteLast):
+            pasteLastDictation()
+        case let .rewriteMenu(choice):
+            rewrite.send(choice)
         }
+    }
+
+    /// Start a rewrite: from a shortcut, or with the text a right-click handed over.
+    func requestRewrite(_ event: RewriteSession.Event) {
+        switch state {
+        case .idle, .notice: break
+        // The answer has been read or it hasn't; either way the user has moved on.
+        case .answerPresented: send(.escPressed)
+        // Mid-dictation both would type into the same place, and a password field has
+        // nothing to rewrite.
+        case .recording, .awaitingLockTap, .processing, .blockedSecureInput: return
+        }
+        rewrite.send(event)
+    }
+
+    /// Type the newest dictation in History again, for when it landed in the wrong place
+    /// or nowhere.
+    func pasteLastDictation() {
+        guard !state.isRecording, !state.isProcessing, state != .blockedSecureInput,
+              let text = (try? database.recentDictations(limit: 1))?.first?.formattedText, !text.isEmpty else {
+            NSSound.beep()
+            return
+        }
+        Task { [inserter] in
+            await CommandKey.waitForRelease()
+            do { try await inserter.insert(text) } catch { SmartInserter.copyToClipboard(text) }
+        }
+    }
+
+    /// Which keys the event tap may take right now. Both reducers have a say, so it is
+    /// worked out from both in one place.
+    private func updateHotkeyLicences() {
+        hotkeyMonitor.setActive(state.isRecording || state.isProcessing)
+        // While an answer is up — or the handoff card or a finished rewrite, whose keys
+        // are their whole interface — those keys belong to it, not to the app underneath.
+        hotkeyMonitor.setAnswerPanelPresented(machine.hasAnswer || state == .processing(.handingOff)
+                                              || rewrite.state == .presenting)
+        var choosing = false
+        if case .choosing = rewrite.state { choosing = true }
+        hotkeyMonitor.setRewrite(menuOpen: choosing, busy: rewrite.takesEsc)
     }
 
     func setSecureInput(_ active: Bool) {
@@ -219,6 +303,12 @@ final class RecordingCoordinator {
 
     func updateSettings(_ new: AppSettings) {
         settings = new
+        hotkeyMonitor.setShortcuts(new.shortcuts)
+    }
+
+    /// Let every key through while Settings is listening for a new shortcut.
+    func pauseShortcuts(_ paused: Bool) {
+        hotkeyMonitor.setShortcuts(paused ? [] : settings.shortcuts)
     }
 
     func reloadDictionary() {
@@ -235,17 +325,14 @@ final class RecordingCoordinator {
         if newState != state {
             let wasCommitted = state.isCommitted
             state = newState
-            hotkeyMonitor.setActive(newState.isRecording || newState.isProcessing)
-            hotkeyMonitor.setLassoArmed(newState.isRecording && settings.lassoEnabled,
+            hotkeyMonitor.setLassoArmed(newState.isRecording && settings.lassoEnabled && mode != .rewrite,
                                         handsFree: newState == .recording(.locked, minHoldPassed: true))
             // The circle has done its job once nothing is listening or thinking about it.
             if !newState.isRecording && newState != .processing(.transcribing)
                 && newState != .processing(.answering) {
                 fadeLasso()
             }
-            // While an answer is up — or the handoff card, whose esc and ⌘↩ are its
-            // whole interface — those keys belong to it, not to the app underneath.
-            hotkeyMonitor.setAnswerPanelPresented(machine.hasAnswer || newState == .processing(.handingOff))
+            updateHotkeyLicences()
             updateMediaPlayback(wasCommitted: wasCommitted, isCommitted: newState.isCommitted)
             // Once we leave the active window (idle/notice/blocked), tear down the
             // output-level tap until the next dictation.
@@ -255,6 +342,12 @@ final class RecordingCoordinator {
             onStateChange?(newState)
         }
         for effect in effects { run(effect) }
+        // One card at a time: they share a place on screen and their keys.
+        if machine.hasAnswer, rewrite.state == .presenting { rewrite.send(.dismissed) }
+        // The spoken change came to nothing: Esc, silence, or a failed transcription.
+        if rewrite.state == .listening, !state.isRecording, !state.isProcessing {
+            rewrite.send(.instructionAbandoned)
+        }
     }
 
     /// Pause other apps' audio when dictation commits; resume when it ends.
@@ -351,6 +444,9 @@ final class RecordingCoordinator {
             media.resumeIfPaused()
             currentRaw = text
             handOff(text)
+        case let .rewriteInstruction(instruction):
+            media.resumeIfPaused()
+            rewrite.send(.instructionHeard(dictionary.apply(instruction)))
         case .hideAnswerPanel:
             answerTask?.cancel(); answerTask = nil
             // Taking the panel down ends the run: the step list was the only place the
@@ -409,7 +505,7 @@ final class RecordingCoordinator {
         // Warm the formatting model NOW, while the user is still speaking, so the
         // on-device LLM is hot (sub-second) by the time we have a transcript instead
         // of paying its ~5–9s cold start after.
-        if settings.formattingEnabled && settings.preferredFormatter == .foundationModel {
+        if mode != .rewrite && settings.formattingEnabled && settings.preferredFormatter == .foundationModel {
             formatter.prewarm()
         }
         AccessibilityContext.prepareFrontmostApp()
@@ -464,10 +560,14 @@ final class RecordingCoordinator {
     private func format(_ raw: String, allowModel: Bool = true) {
         // Read the text around the cursor so the model can merge cleanly.
         let context = AccessibilityContext.focusedTextContext()
-        let hints = FormattingHints(vocabulary: dictionary.vocabularyHints,
+        let style = settings.style(forBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+        let snippets = SnippetExpander(settings.snippets)
+        var hints = FormattingHints(vocabulary: dictionary.vocabularyHints,
                                     targetBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
                                     precedingText: context.precedingText,
-                                    followingText: context.followingText)
+                                    followingText: context.followingText,
+                                    styleDirective: style?.directive)
+        let allowModel = allowModel && style?.tone != .basicCleanup
         // If the field already contains text, force the model to run (even for tiny
         // utterances that would normally skip it) so the merge/casing is correct.
         let hasSurroundingText = [context.precedingText, context.followingText]
@@ -503,6 +603,18 @@ final class RecordingCoordinator {
                 return
             }
 
+            // Nothing but a snippet: its text goes in as the user wrote it, untouched by
+            // any formatter and with no wait.
+            if let snippet = snippets.wholeUtterance(text) {
+                self.currentFormatter = .deterministic
+                self.send(.formatReady(hasSurroundingText
+                    ? TextRepair.joinAtCursor(snippet, precedingText: hints.precedingText, followingText: hints.followingText)
+                    : snippet))
+                return
+            }
+            let said = text
+            hints.keepPhrases = snippets.triggers(in: said)
+
             // The Apple on-device model, a local OpenAI-compatible server (LM Studio /
             // Ollama), and Haiku via the `claude` CLI are all "model" formatters that
             // go through the same gate.
@@ -513,7 +625,8 @@ final class RecordingCoordinator {
             if allowModel
                 && settings.formattingEnabled
                 && usesModel
-                && PromptBuilder.shouldUseModel(for: text, hasSurroundingText: hasSurroundingText)
+                && PromptBuilder.shouldUseModel(for: text, hasSurroundingText: hasSurroundingText,
+                                                hasStyle: hints.styleDirective != nil)
                 && text.count <= PromptBuilder.maxCharsForModel {
                 do {
                     let result: FormattedResult
@@ -532,6 +645,9 @@ final class RecordingCoordinator {
                         // run that fails at launch.
                         let offerHandoff = settings.agentHandoffEnabled
                             && !hasSurroundingText
+                            // A style sends short text to the model. It must not also
+                            // send short commands to an agent.
+                            && PromptBuilder.shouldUseModel(for: text)
                             && ClaudeCLIFormatter.resolveExecutable(explicitPath: settings.formatterClaudePath) != nil
                         let reply = try await AnthropicAPIFormatter().format(
                             text, hints: hints, model: settings.formatterClaudeModel, apiKey: apiKey,
@@ -577,11 +693,19 @@ final class RecordingCoordinator {
                 used = .deterministic
             }
 
+            // The model reworded a snippet's phrase, so its text would never appear. The
+            // plain version keeps the phrase.
+            if !snippets.survived(from: said, in: text) {
+                text = DeterministicCleanup.clean(said)
+                used = .deterministic
+            }
+
             // 2. Dictionary post-pass (the model may re-break replaced terms).
             text = dictionary.apply(text)
             // 3. Safety net: collapse accidental doubled words the model missed.
             text = TextRepair.removeAccidentalDuplicates(text)
-            // 4. Spacing at the insertion point.
+            // 4. Casing against the text before the cursor, then snippets, then spacing at
+            // the insertion point. Snippets go in after everything that edits words.
             if hasSurroundingText {
                 // The field is readable and already has text: on the deterministic/
                 // short path the model never saw the context, so fix casing here
@@ -591,13 +715,13 @@ final class RecordingCoordinator {
                     text = TextRepair.lowercaseContinuationIfMidSentence(text, precedingText: hints.precedingText,
                                                                          keeping: hints.vocabulary)
                 }
-                text = TextRepair.joinAtCursor(text, precedingText: hints.precedingText,
+                text = TextRepair.joinAtCursor(snippets.expand(text), precedingText: hints.precedingText,
                                                 followingText: hints.followingText)
             } else {
                 // Can't see the field (empty, or an Electron/web app like Claude
                 // Desktop that hides its text): append a trailing space so back-to-
                 // back dictations stay separated.
-                text = TextRepair.appendSeparatorSpace(text)
+                text = TextRepair.appendSeparatorSpace(snippets.expand(text))
             }
             if Task.isCancelled { return }
             self.currentFormatter = used

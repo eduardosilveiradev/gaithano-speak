@@ -11,6 +11,15 @@ be done ("open Safari and find tide times for Saturday") can hand it to an agent
 works in the bottom-right corner while you keep dictating. To be sure, start with
 "Agent, …" or press Shift while you hold the keys.
 
+Select text anywhere and press ⌃⌘R to rewrite it: fix the grammar, make it shorter or
+more formal, or hold left Control + left Option and say what to change. The same menu is on the
+right-click menu, under Services → Rewrite with Gaithano Speak.
+
+- **Rewrites you can edit** — change the built-in six, add your own, and give any of them its own shortcut.
+- **Snippets** — say "my address" and the full address is typed.
+- **App styles** — formal in Mail, very casual in Messages, no model at all in Terminal.
+- **Files** — drop in a recording or a video and get its text, transcribed on the Mac.
+- **History** — search everything you've dictated, or press ⌃⌘V to paste the last one again.
 - **On-device STT** — NVIDIA Parakeet TDT v3 via [FluidAudio](https://github.com/FluidInference/FluidAudio) (CoreML/ANE).
 - **On-device formatting** — Apple Intelligence (Foundation Models) cleans fillers, punctuation, and casing; falls back to deterministic cleanup when unavailable.
 - **Private by default** — audio never leaves the machine, and with the default formatter neither does the text.
@@ -25,6 +34,10 @@ Two things can send your words off the machine, and both are choices you make:
   Anthropic to be punctuated, and the CLI keeps a copy of each one on disk under
   `~/.claude`. Expect two to five seconds per dictation, billed against your Claude
   plan's usage. The other three formatters never leave your Mac.
+- **Rewriting uses the same model as dictation.** Text you select and rewrite goes where
+  the formatter in Settings → Formatting sends it: to Anthropic with Claude, and nowhere
+  with the others. Snippet text is added afterwards and is never sent. A snippet or app
+  style changes nothing about where your words go.
 - **Circling something sends only what you circled.** A question about a circled
   region sends your transcribed words, the image of that region (never the rest of the
   screen), any text you had selected, and the frontmost app's name. With the Claude
@@ -84,9 +97,8 @@ split is why the tricky parts — double-tap lock, modifier passthrough, the age
 secure-input handling, cancel paths — are exhaustively unit-tested.
 
 ## Status
-V1 "core loop + polish" milestone. Not yet built: context-aware formatting
-(reading the focused field), per-app tone profiles, snippets, command mode, and
-cloud STT.
+V1 "core loop + polish" milestone. Not yet built: meeting recording with speaker names,
+and cloud STT.
 
 ## Licensing note
 Parakeet model weights are CC-BY-4.0 (attribution in the About window). FluidAudio
