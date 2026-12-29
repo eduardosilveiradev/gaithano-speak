@@ -99,6 +99,7 @@ struct SettingsView: View {
         Section("Shortcut") {
             LabeledContent("Hold to talk") { ShortcutKeys() }
             Toggle("Double-tap for hands-free", isOn: bind(\.handsFreeEnabled))
+            Toggle("Say “okay, stop” to finish hands-free", isOn: bind(\.voiceStopEnabled))
             Text("Listening starts the instant you press the keys, so other apps’ shortcuts on left ⌃⌥ start it too. Press esc, or don’t speak, and nothing happens.")
                 .font(.caption).foregroundStyle(.secondary)
         }

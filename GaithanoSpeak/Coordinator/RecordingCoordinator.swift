@@ -121,6 +121,7 @@ final class RecordingCoordinator {
     private var workTask: Task<Void, Never>?
     private var levelTask: Task<Void, Never>?
     private var handoffDelayTask: Task<Void, Never>?
+    private var voiceStopTask: Task<Void, Never>?
 
     /// Called after every state change so the UI can react.
     var onStateChange: ((DictationState) -> Void)?
@@ -340,6 +341,7 @@ final class RecordingCoordinator {
             }
             updateHotkeyLicences()
             updateMediaPlayback(wasCommitted: wasCommitted, isCommitted: newState.isCommitted)
+            listenForStopPhrase(newState == .recording(.locked, minHoldPassed: true))
             // Once we leave the active window (idle/notice/blocked), tear down the
             // output-level tap until the next dictation.
             if !newState.isRecording && !newState.isProcessing {
@@ -545,6 +547,29 @@ final class RecordingCoordinator {
         let vad = VoiceActivity.analyze(raw)
         pendingSamples = vad.trimmed
         send(.captureFinished(hasSpeech: vad.hasSpeech))
+    }
+
+    /// While a recording is hands-free, check for "okay, stop" each time the user pauses.
+    /// Only then: with the keys held down, letting go is the way to stop.
+    private func listenForStopPhrase(_ listening: Bool) {
+        voiceStopTask?.cancel(); voiceStopTask = nil
+        guard listening, settings.voiceStopEnabled else { return }
+        voiceStopTask = Task { @MainActor [weak self] in
+            var detector = PauseDetector()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(150))
+                guard let self, !Task.isCancelled else { return }
+                let tail = self.recorder.tail(seconds: PauseDetector.window)
+                guard detector.justPaused(tail) else { continue }
+                let heard = try? await self.engine.transcribe(tail, sampleRate: 16_000).text
+                // Cancelled means this recording has already ended some other way.
+                guard !Task.isCancelled else { return }
+                if let heard, StopPhrase.ends(heard) {
+                    self.send(.stopPhraseHeard)
+                    return
+                }
+            }
+        }
     }
 
     private func transcribe() {

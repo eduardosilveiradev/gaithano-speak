@@ -123,6 +123,8 @@ public enum DictationEvent: Equatable, Sendable {
     case minHoldElapsed
     case lockWindowElapsed
     case maxDurationReached
+    /// "Okay, stop", said at the end of a hands-free recording.
+    case stopPhraseHeard
     case noticeExpired
     /// Capture stopped and VAD reported whether any speech was present.
     case captureFinished(hasSpeech: Bool)
@@ -270,6 +272,8 @@ public struct DictationStateMachine: Sendable {
     /// The text being inserted went to the clipboard because of secure input, so the
     /// user has to be told where it is.
     private var insertingViaClipboard = false
+    /// This utterance was ended by saying so, and the words that did it are not part of it.
+    private var endedByVoice = false
 
     /// Where the machine rests when nothing is going on. Every way out of an utterance
     /// ends here: `secureInputChanged` only arrives on a change, so an exit to `.idle`
@@ -368,6 +372,7 @@ public struct DictationStateMachine: Sendable {
     /// `.handoffModifierEngaged` can still upgrade a `.dictate` utterance later.
     private mutating func beginCapture(as mode: UtteranceMode) -> [Effect] {
         self.mode = mode
+        endedByVoice = false
         state = .recording(.hold, minHoldPassed: false)
         return [.startCapture, .scheduleMinHoldTimer]
     }
@@ -412,6 +417,11 @@ public struct DictationStateMachine: Sendable {
 
         case (.locked, .optionDown):
             // In locked mode, pressing the chord again is how a hands-free session ends.
+            state = .processing(.transcribing)
+            return [.stopCapture, .playStopSound]
+
+        case (.locked, .stopPhraseHeard):
+            endedByVoice = true
             state = .processing(.transcribing)
             return [.stopCapture, .playStopSound]
 
@@ -525,7 +535,13 @@ public struct DictationStateMachine: Sendable {
             }
 
         case let .transcriptReady(text) where phase == .transcribing:
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = (endedByVoice ? StopPhrase.removed(from: text) : text)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty && endedByVoice {
+                // Nothing but the phrase: the user changed their mind, and was heard.
+                state = hasAnswer ? .answerPresented : restingState
+                return []
+            }
             if trimmed.isEmpty {
                 return abandonUtterance(notice: .noSpeech)
             }
