@@ -109,6 +109,20 @@ public enum PromptBuilder {
             parts.append("Preferred spellings (use exactly when they occur): " + capped.joined(separator: ", ") + ".")
         }
 
+        if !hints.keepPhrases.isEmpty {
+            parts.append("Keep these phrases word for word wherever they occur: "
+                + hints.keepPhrases.map { "\"\($0)\"" }.joined(separator: ", ") + ".")
+        }
+
+        if let style = hints.styleDirective {
+            parts.append("""
+                How the speaker writes in this app. It decides the tone, capitals and \
+                punctuation of the cleaned text, and wins over the general rules on those. \
+                It never adds or removes a point:
+                \(style)
+                """)
+        }
+
         if !hints.allowStructure {
             parts.append("Do not introduce lists or line breaks; keep it as running prose.")
         }
@@ -152,8 +166,10 @@ public enum PromptBuilder {
     /// normally skip it (not worth the latency) — but when the field already holds
     /// text (`hasSurroundingText`), we force the model so the new dictation is merged
     /// and cased correctly against what's there, no matter how short it is.
-    public static func shouldUseModel(for raw: String, hasSurroundingText: Bool = false) -> Bool {
-        if hasSurroundingText { return true }
+    /// A style for the app forces it too: "sounds good" is where a casual style shows.
+    public static func shouldUseModel(for raw: String, hasSurroundingText: Bool = false,
+                                      hasStyle: Bool = false) -> Bool {
+        if hasSurroundingText || hasStyle { return true }
         let words = raw.split { $0 == " " || $0 == "\n" || $0 == "\t" }
         return words.count >= minWordsForModel
     }

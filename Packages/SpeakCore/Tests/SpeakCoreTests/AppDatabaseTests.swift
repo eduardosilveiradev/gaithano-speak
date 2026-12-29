@@ -74,4 +74,17 @@ struct AppDatabaseTests {
         try db.deleteDictionaryEntry(id: saved.id!)
         #expect(try db.allDictionaryEntries().isEmpty)
     }
+
+    @Test("Search looks in both texts and takes % and _ literally")
+    func search() throws {
+        let db = try AppDatabase.inMemory()
+        for (raw, formatted) in [("gee are dee bee", "GRDB is fast"), ("up fifty percent", "Up 50%"), ("room 500", "Room 500")] {
+            try db.save(DictationRecord(createdAt: Date(), rawText: raw, formattedText: formatted, durationSec: 1,
+                                        wordCount: 2, engineID: "parakeet", formatterID: "deterministic"))
+        }
+        #expect(try db.recentDictations(search: "grdb").count == 1)
+        #expect(try db.recentDictations(search: "dee bee").count == 1)
+        #expect(try db.recentDictations(search: "50%").map(\.formattedText) == ["Up 50%"])
+        #expect(try db.recentDictations(search: " ").count == 3)
+    }
 }

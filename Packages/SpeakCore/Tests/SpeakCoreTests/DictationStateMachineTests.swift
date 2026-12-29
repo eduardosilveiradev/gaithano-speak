@@ -497,4 +497,35 @@ struct DictationStateMachineTests {
         #expect(m.handle(.insertFinished).isEmpty)
         #expect(m.state == .idle)
     }
+
+    // MARK: Rewrite instruction
+
+    @Test("A spoken change goes to the rewrite, never to the document")
+    func rewriteInstruction() {
+        var m = DictationStateMachine()
+        #expect(m.handle(.rewriteInstructionStarted) == [.startCapture, .scheduleMinHoldTimer])
+        m.handle(.minHoldElapsed)
+        // Neither a circle nor another gesture turns it into something else.
+        m.handle(.regionSelected)
+        m.handle(.handoffModifierEngaged)
+        #expect(m.mode == .rewrite)
+        m.handle(.optionUp)
+        m.handle(.captureFinished(hasSpeech: true))
+        #expect(m.handle(.transcriptReady("make it shorter")) == [.rewriteInstruction("make it shorter")])
+        #expect(m.state == .idle)
+        // The next press is dictation again.
+        m.handle(.optionDown)
+        #expect(m.mode == .dictate)
+    }
+
+    @Test("A silence artifact is not an instruction")
+    func rewriteInstructionSilence() {
+        var m = DictationStateMachine()
+        m.handle(.rewriteInstructionStarted)
+        m.handle(.minHoldElapsed)
+        m.handle(.optionUp)
+        m.handle(.captureFinished(hasSpeech: true))
+        #expect(m.handle(.transcriptReady("Thank you.")) == [.scheduleNoticeDismiss])
+        #expect(m.state == .notice(.noSpeech))
+    }
 }

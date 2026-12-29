@@ -163,6 +163,18 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// reasoning tokens dominate latency at that length.
     public var talkThinkingBudget: Int
 
+    // MARK: Rewrite, snippets, app styles
+
+    /// Opens the rewrite menu for whatever text is selected.
+    public var rewriteShortcut: KeyShortcut
+    /// Types the most recent dictation again.
+    public var pasteLastShortcut: KeyShortcut
+    /// The rewrite menu, in order. The user's own list once they edit it.
+    public var rewriteStyles: [RewriteStyle]
+    public var snippets: [Snippet]
+    /// At most one per app.
+    public var appStyles: [AppStyle]
+
     // MARK: Speech
 
     /// Read Talk answers out loud when they arrive.
@@ -222,6 +234,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
                 vertexRegion: String = "global",
                 talkVisionEnabled: Bool = false,
                 talkThinkingBudget: Int = 0,
+                rewriteShortcut: KeyShortcut = .rewriteDefault,
+                pasteLastShortcut: KeyShortcut = .pasteLastDefault,
+                rewriteStyles: [RewriteStyle] = RewriteStyle.defaults,
+                snippets: [Snippet] = [],
+                appStyles: [AppStyle] = [],
                 speechEnabled: Bool = false,
                 speechEngine: SpeechEngineID = .qwen3,
                 speechVoice: SpeechVoice = .ryan,
@@ -261,6 +278,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.vertexRegion = vertexRegion
         self.talkVisionEnabled = talkVisionEnabled
         self.talkThinkingBudget = talkThinkingBudget
+        self.rewriteShortcut = rewriteShortcut
+        self.pasteLastShortcut = pasteLastShortcut
+        self.rewriteStyles = rewriteStyles
+        self.snippets = snippets
+        self.appStyles = appStyles
         self.speechEnabled = speechEnabled
         self.speechEngine = speechEngine
         self.speechVoice = speechVoice
@@ -313,6 +335,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
         vertexRegion = try c.decodeIfPresent(String.self, forKey: .vertexRegion) ?? d.vertexRegion
         talkVisionEnabled = try c.decodeIfPresent(Bool.self, forKey: .talkVisionEnabled) ?? d.talkVisionEnabled
         talkThinkingBudget = try c.decodeIfPresent(Int.self, forKey: .talkThinkingBudget) ?? d.talkThinkingBudget
+        rewriteShortcut = (try? c.decodeIfPresent(KeyShortcut.self, forKey: .rewriteShortcut)) ?? d.rewriteShortcut
+        pasteLastShortcut = (try? c.decodeIfPresent(KeyShortcut.self, forKey: .pasteLastShortcut)) ?? d.pasteLastShortcut
+        rewriteStyles = (try? c.decodeIfPresent([RewriteStyle].self, forKey: .rewriteStyles)) ?? d.rewriteStyles
+        snippets = (try? c.decodeIfPresent([Snippet].self, forKey: .snippets)) ?? d.snippets
+        appStyles = (try? c.decodeIfPresent([AppStyle].self, forKey: .appStyles)) ?? d.appStyles
         speechEnabled = try c.decodeIfPresent(Bool.self, forKey: .speechEnabled) ?? d.speechEnabled
         speechEngine = (try? c.decodeIfPresent(SpeechEngineID.self, forKey: .speechEngine)) ?? d.speechEngine
         speechVoice = (try? c.decodeIfPresent(SpeechVoice.self, forKey: .speechVoice)) ?? d.speechVoice
@@ -323,6 +350,19 @@ public struct AppSettings: Codable, Equatable, Sendable {
 }
 
 extension AppSettings {
+    /// Every system-wide shortcut in use, and what it does.
+    public var shortcuts: [(shortcut: KeyShortcut, action: ShortcutAction)] {
+        let fixed: [(KeyShortcut, ShortcutAction)] = [(rewriteShortcut, .rewrite), (pasteLastShortcut, .pasteLast)]
+        return (fixed + rewriteStyles.map { ($0.shortcut, .rewriteWith(styleID: $0.id)) })
+            .filter { $0.0.isSet && $0.0.problem == nil }
+            .map { (shortcut: $0.0, action: $0.1) }
+    }
+
+    /// The rule for an app, if the user made one.
+    public func style(forBundleID id: String?) -> AppStyle? {
+        id.flatMap { id in appStyles.first { $0.bundleID == id } }
+    }
+
     /// The learning thresholds, with the user's auto-accept choice folded in.
     public var learningPolicy: LearningPolicy {
         LearningPolicy(autoAcceptSpelling: dictionaryLearningAutoAccept)

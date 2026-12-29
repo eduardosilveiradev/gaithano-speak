@@ -97,9 +97,18 @@ public final class AppDatabase: Sendable {
         }
     }
 
-    public func recentDictations(limit: Int = 200) throws -> [DictationRecord] {
-        try dbWriter.read { db in
-            try DictationRecord
+    /// The newest dictations, or the newest that contain `search` in either the raw or
+    /// the formatted text.
+    public func recentDictations(limit: Int = 200, search: String = "") throws -> [DictationRecord] {
+        let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        // LIKE's own wildcards are ordinary characters to someone searching for "50%".
+        let escaped = term.reduce(into: "") { $0 += "\\%_".contains($1) ? "\\\($1)" : String($1) }
+        return try dbWriter.read { db in
+            let all = DictationRecord.all()
+            let matching = term.isEmpty ? all
+                : all.filter(Column("rawText").like("%\(escaped)%", escape: "\\")
+                             || Column("formattedText").like("%\(escaped)%", escape: "\\"))
+            return try matching
                 .order(Column("createdAt").desc)
                 .limit(limit)
                 .fetchAll(db)
