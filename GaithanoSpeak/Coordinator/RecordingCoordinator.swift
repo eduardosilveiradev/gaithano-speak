@@ -564,7 +564,7 @@ final class RecordingCoordinator {
                 let heard = try? await self.engine.transcribe(tail, sampleRate: 16_000).text
                 // Cancelled means this recording has already ended some other way.
                 guard !Task.isCancelled else { return }
-                if let heard, StopPhrase.ends(heard) {
+                if self.settings.voiceStopEnabled, let heard, StopPhrase.ends(heard) {
                     self.send(.stopPhraseHeard)
                     return
                 }

@@ -199,7 +199,8 @@ private struct ListeningPill: View {
                     .background(Capsule().fill(GS.Palette.raise2))
             }
             if handsFree {
-                Text(coordinator.settings.voiceStopEnabled ? "Say “okay, stop”" : "Hands-free").font(GS.Typeface.caption).foregroundStyle(GS.Palette.text3)
+                Text(coordinator.settings.voiceStopEnabled ? "Say “okay, stop” to finish" : "Hands-free")
+                    .font(GS.Typeface.caption).foregroundStyle(GS.Palette.text2)
             }
         }
         .padding(.horizontal, 16)
