@@ -118,6 +118,12 @@ final class AudioRecorder: @unchecked Sendable {
         return captured
     }
 
+    /// The newest `seconds` of the recording so far.
+    func tail(seconds: TimeInterval) -> [Float] {
+        lock.lock(); defer { lock.unlock() }
+        return Array(samples.suffix(Int(seconds * 16_000)))
+    }
+
     func discard() {
         _ = stop()
         lock.lock()

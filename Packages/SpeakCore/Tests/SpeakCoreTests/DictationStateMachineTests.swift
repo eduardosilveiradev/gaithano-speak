@@ -528,4 +528,39 @@ struct DictationStateMachineTests {
         #expect(m.handle(.transcriptReady("Thank you.")) == [.scheduleNoticeDismiss])
         #expect(m.state == .notice(.noSpeech))
     }
+
+    // MARK: Stopping by voice
+
+    private func handsFree() -> DictationStateMachine {
+        var m = DictationStateMachine()
+        m.handle(.optionDown); m.handle(.optionUp); m.handle(.optionDown)
+        return m
+    }
+
+    @Test("\"Okay, stop\" ends a hands-free recording and isn't typed")
+    func voiceStop() {
+        var m = handsFree()
+        #expect(m.handle(.stopPhraseHeard) == [.stopCapture, .playStopSound])
+        m.handle(.captureFinished(hasSpeech: true))
+        #expect(m.handle(.transcriptReady("Send it by Friday. Okay, stop.")) == [.format("Send it by Friday."), .endTalkThread])
+    }
+
+    @Test("Ended with the keys, the same words are dictation")
+    func keysKeepThePhrase() {
+        var m = handsFree()
+        m.handle(.stopPhraseHeard); m.handle(.captureFinished(hasSpeech: true)); m.handle(.transcriptReady("Okay, stop."))
+        #expect(m.state == .idle)
+        m.handle(.optionDown); m.handle(.optionUp); m.handle(.optionDown)
+        m.handle(.optionDown)
+        m.handle(.captureFinished(hasSpeech: true))
+        #expect(m.handle(.transcriptReady("He said okay, stop.")) == [.format("He said okay, stop."), .endTalkThread])
+    }
+
+    @Test("Holding the keys, the phrase does nothing")
+    func holdIgnoresIt() {
+        var m = DictationStateMachine()
+        m.handle(.optionDown); m.handle(.minHoldElapsed)
+        #expect(m.handle(.stopPhraseHeard) == [])
+        #expect(m.state == .recording(.hold, minHoldPassed: true))
+    }
 }

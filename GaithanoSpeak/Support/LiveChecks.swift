@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import AVFoundation
 import SpeakCore
 
 /// Checks that need the real app rather than a test: the key handling, the model, and
@@ -12,6 +13,7 @@ import SpeakCore
 ///     --check-styles                each app style, through the same model
 ///     --live-rewrite <style id>     rewrite what is selected in the app in front
 ///     --live-service                offer the right-click item, then run the first style
+///     --stop-phrase <file>          play a recording into the "okay, stop" check
 ///     --transcribe <file>           a recording, through the real model
 @MainActor
 enum LiveChecks {
@@ -31,6 +33,7 @@ enum LiveChecks {
             if arguments.contains("--check-styles") { run { await styles() } }
             if let style = value("--live-rewrite") { run { await live(.requestedStyle(style)) } }
             if arguments.contains("--live-service") { run { await service() } }
+            if let file = value("--stop-phrase") { run { await stopPhrase(file) } }
             if let file = value("--transcribe") { run { await transcribe(file) } }
         }
     }
@@ -230,6 +233,37 @@ enum LiveChecks {
             }
         }
         say("FAIL still \(controller.state) after 30 s")
+    }
+
+    /// The recording arrives 150 ms at a time, as it would from the microphone, but as
+    /// fast as it can be processed.
+    private static func stopPhrase(_ path: String) async {
+        do {
+            let file = try AVAudioFile(forReading: URL(fileURLWithPath: path), commonFormat: .pcmFormatFloat32, interleaved: false)
+            let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
+            try file.read(into: buffer)
+            guard file.processingFormat.sampleRate == 16_000 else { say("FAIL needs 16 kHz mono"); return }
+            let samples = Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
+            let engine = FluidAudioEngine()
+            var detector = PauseDetector()
+            var end = 0
+            while end < samples.count {
+                end = min(samples.count, end + 2_400)
+                let tail = Array(samples[max(0, end - Int(PauseDetector.window * 16_000))..<end])
+                guard detector.justPaused(tail) else { continue }
+                let started = ContinuousClock.now
+                let heard = try await engine.transcribe(tail, sampleRate: 16_000).text
+                let stop = StopPhrase.ends(heard)
+                say(String(format: "%.2f s [%d ms] %@ %@", Double(end) / 16_000,
+                           Int(started.duration(to: .now) / .milliseconds(1)), stop ? "STOP" : "carry on", heard))
+                if stop {
+                    let all = try await engine.transcribe(Array(samples[..<end]), sampleRate: 16_000).text
+                    say("typed: \(StopPhrase.removed(from: all))")
+                    return
+                }
+            }
+            say("never stopped")
+        } catch { say("FAIL \(error)") }
     }
 
     private static func transcribe(_ path: String) async {

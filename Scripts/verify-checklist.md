@@ -1,6 +1,6 @@
 # Gaithano Speak — Manual Verification Checklist
 
-Automated tests cover the pure logic (`swift test` in `Packages/SpeakCore`, 416 tests).
+Automated tests cover the pure logic (`swift test` in `Packages/SpeakCore`, 423 tests).
 Everything below needs a human because it touches TCC, the event tap, the
 pasteboard, and cross-app focus — none of which CI can honestly exercise.
 
@@ -19,6 +19,10 @@ pasteboard, and cross-app focus — none of which CI can honestly exercise.
 
 ## Gestures
 - [ ] Double-tap left ⌃⌥ → locks hands-free; the capsule shows "Hands-free"; press it again to stop
+- [ ] Hands-free, say a sentence and then "okay, stop" → it ends about a second later and only the sentence is typed
+- [ ] Hands-free, say "okay, stop doing that, it's annoying" → it keeps listening and types all of it
+- [ ] Holding the keys, say "okay, stop" → typed as said
+- [ ] Settings › Dictation, turn "okay, stop" off → the phrase is typed and the pill reads "Hands-free" again
 - [ ] Press Esc mid-recording → cancels, nothing inserted
 - [ ] Press Esc mid-processing → cancels
 - [ ] Hold >5 min → auto-stops and transcribes (or lower `maxDuration` to test)

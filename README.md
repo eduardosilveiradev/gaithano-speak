@@ -16,6 +16,7 @@ text or make it more formal. To give your own instructions, hold left Control an
 left Option while the menu is open and say what to change. You can also right-click
 the selection and choose Services → Rewrite with Gaithano Speak in apps that offer it.
 
+- **Hands-free.** Double-tap the shortcut to talk without holding it, and say "okay, stop" when you're done. Those words aren't typed.
 - **Rewrites.** Edit the six built-in rewrites, add your own or give any rewrite a keyboard shortcut.
 - **Snippets.** Save your address under "my address", then say those words to type it.
 - **App styles.** Choose a formal tone in Mail, a very casual one in Messages or basic cleanup without a model in Terminal.

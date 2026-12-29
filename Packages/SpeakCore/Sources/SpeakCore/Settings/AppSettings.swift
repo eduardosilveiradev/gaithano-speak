@@ -38,6 +38,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var playSounds: Bool
     public var launchAtLogin: Bool
     public var handsFreeEnabled: Bool
+    /// Saying "okay, stop" ends a hands-free recording.
+    public var voiceStopEnabled: Bool
     public var pauseAudioWhileListening: Bool
     /// Set once the user finishes (or dismisses) the onboarding flow. Gates the
     /// auto-show on launch so setup only pops up on genuine first run — never again.
@@ -208,6 +210,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
                 playSounds: Bool = true,
                 launchAtLogin: Bool = false,
                 handsFreeEnabled: Bool = true,
+                voiceStopEnabled: Bool = true,
                 pauseAudioWhileListening: Bool = true,
                 hasCompletedOnboarding: Bool = false,
                 localServerURL: String = "http://localhost:1234/v1",
@@ -252,6 +255,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.playSounds = playSounds
         self.launchAtLogin = launchAtLogin
         self.handsFreeEnabled = handsFreeEnabled
+        self.voiceStopEnabled = voiceStopEnabled
         self.pauseAudioWhileListening = pauseAudioWhileListening
         self.hasCompletedOnboarding = hasCompletedOnboarding
         self.localServerURL = localServerURL
@@ -309,6 +313,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         playSounds = try c.decodeIfPresent(Bool.self, forKey: .playSounds) ?? d.playSounds
         launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? d.launchAtLogin
         handsFreeEnabled = try c.decodeIfPresent(Bool.self, forKey: .handsFreeEnabled) ?? d.handsFreeEnabled
+        voiceStopEnabled = try c.decodeIfPresent(Bool.self, forKey: .voiceStopEnabled) ?? d.voiceStopEnabled
         pauseAudioWhileListening = try c.decodeIfPresent(Bool.self, forKey: .pauseAudioWhileListening) ?? d.pauseAudioWhileListening
         hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? d.hasCompletedOnboarding
         localServerURL = try c.decodeIfPresent(String.self, forKey: .localServerURL) ?? d.localServerURL
