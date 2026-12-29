@@ -11,7 +11,7 @@ public enum WritingTone: String, Codable, Sendable, CaseIterable {
 
     public var displayName: String {
         switch self {
-        case .asSpoken: return "As I speak"
+        case .asSpoken: return "Keep my tone"
         case .formal: return "Formal"
         case .casual: return "Casual"
         case .veryCasual: return "Very casual"

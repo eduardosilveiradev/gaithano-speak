@@ -219,7 +219,7 @@ final class RecordingCoordinator {
             // The handoff card borrows the panel's keys for esc and ⌘↩ only; ⌘C there
             // would copy a stale answer over the user's clipboard.
             guard state != .processing(.handingOff) else { return }
-            if rewrite.state == .presenting {
+            if rewriteCardShown {
                 SmartInserter.copyToClipboard(rewrite.session.result)
                 return
             }
@@ -241,7 +241,7 @@ final class RecordingCoordinator {
         case .insertAnswer:
             if state == .processing(.handingOff) {
                 send(.typeInsteadRequested)
-            } else if rewrite.state == .presenting {
+            } else if rewriteCardShown {
                 rewrite.send(.insertRequested)
             } else {
                 insertAnswerAtCursor()
@@ -284,6 +284,12 @@ final class RecordingCoordinator {
         }
     }
 
+    /// Whether a finished rewrite is on screen. Dictating covers its card, and keys that
+    /// act on something hidden would copy or type text the user can't see.
+    private var rewriteCardShown: Bool {
+        rewrite.state == .presenting && !state.isRecording && !state.isProcessing
+    }
+
     /// Which keys the event tap may take right now. Both reducers have a say, so it is
     /// worked out from both in one place.
     private func updateHotkeyLicences() {
@@ -291,7 +297,7 @@ final class RecordingCoordinator {
         // While an answer is up — or the handoff card or a finished rewrite, whose keys
         // are their whole interface — those keys belong to it, not to the app underneath.
         hotkeyMonitor.setAnswerPanelPresented(machine.hasAnswer || state == .processing(.handingOff)
-                                              || rewrite.state == .presenting)
+                                              || rewriteCardShown)
         var choosing = false
         if case .choosing = rewrite.state { choosing = true }
         hotkeyMonitor.setRewrite(menuOpen: choosing, busy: rewrite.takesEsc)
@@ -567,7 +573,8 @@ final class RecordingCoordinator {
                                     precedingText: context.precedingText,
                                     followingText: context.followingText,
                                     styleDirective: style?.directive)
-        let allowModel = allowModel && style?.tone != .basicCleanup
+        // Only the formatting: "agent, …" still reaches an agent from an app set to this.
+        let allowFormatter = allowModel && style?.tone != .basicCleanup
         // If the field already contains text, force the model to run (even for tiny
         // utterances that would normally skip it) so the merge/casing is correct.
         let hasSurroundingText = [context.precedingText, context.followingText]
@@ -622,7 +629,7 @@ final class RecordingCoordinator {
                 || settings.preferredFormatter == .localServer
                 || settings.preferredFormatter == .claude
 
-            if allowModel
+            if allowFormatter
                 && settings.formattingEnabled
                 && usesModel
                 && PromptBuilder.shouldUseModel(for: text, hasSurroundingText: hasSurroundingText,
@@ -698,6 +705,8 @@ final class RecordingCoordinator {
             if !snippets.survived(from: said, in: text) {
                 text = DeterministicCleanup.clean(said)
                 used = .deterministic
+                // Learning the rewording would teach the dictionary to break the phrase.
+                self.pendingLearning = nil
             }
 
             // 2. Dictionary post-pass (the model may re-break replaced terms).

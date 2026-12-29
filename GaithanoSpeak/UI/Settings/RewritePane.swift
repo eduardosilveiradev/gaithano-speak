@@ -15,9 +15,9 @@ struct RewritePane: View {
                     environment.updateSetting(\.rewriteShortcut, $0)
                 }
             }
-            Text("Select text in any app, press the shortcut and pick a rewrite. Or hold left ⌃⌥ while the menu is open and say the change, like “make it friendlier”.")
+            Text("Select some text and press the shortcut. Choose a rewrite, or hold left Control and left Option while the menu is open and say what to change, like “make it friendlier”.")
                 .font(.caption).foregroundStyle(.secondary)
-            Text("You can also right-click the text and choose “Rewrite with Gaithano Speak”, which macOS may put under Services. Some apps draw their own right-click menu and leave it out; use the shortcut there.")
+            Text("You can also right-click the selected text and choose “Rewrite with Gaithano Speak”. Look under Services if you don’t see it. In apps that leave it out, use the shortcut.")
                 .font(.caption).foregroundStyle(.secondary)
             destination
         }
@@ -47,31 +47,31 @@ struct RewritePane: View {
                 Spacer()
                 if settings.rewriteStyles != RewriteStyle.defaults {
                     Button("Restore Defaults") { environment.updateSetting(\.rewriteStyles, RewriteStyle.defaults) }
-                        .help("Replaces your list with the original six")
+                        .help("Removes your changes and restores the six built-in rewrites")
                 }
             }
         } header: {
             Text("Rewrites")
         } footer: {
-            Text("The menu shows the first nine, on keys 1 to 9.")
+            Text("The first nine rewrites appear in the menu. Press 1 to 9 to choose one.")
         }
     }
 
     @ViewBuilder private var destination: some View {
         switch settings.preferredFormatter {
         case .claude:
-            Label("The text you rewrite is sent to Anthropic, because Claude is your formatter. Change that under Formatting.",
+            Label("Claude sends the text you rewrite to Anthropic. To change formatters, go to Formatting.",
                   systemImage: "exclamationmark.triangle")
                 .font(.caption).foregroundStyle(.orange)
         case .localServer:
-            Text("Uses the local server set up under Formatting.")
+            Text("Rewrites use the local server you chose under Formatting.")
                 .font(.caption).foregroundStyle(.secondary)
         default:
             if FoundationModelFormatter.isAvailable() {
-                Text("Uses Apple Intelligence on this Mac. The text isn’t sent anywhere.")
+                Text("Apple Intelligence rewrites your text on this Mac.")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
-                Label("Needs a model. Turn on Apple Intelligence, or pick another formatter under Formatting.",
+                Label("To rewrite text, turn on Apple Intelligence or choose Claude or a local server under Formatting.",
                       systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange)
             }
@@ -82,7 +82,7 @@ struct RewritePane: View {
         TextField("Name", text: field(style.id, \.name))
         TextField("What to change", text: field(style.id, \.instruction), axis: .vertical)
             .lineLimit(2...6)
-        LabeledContent("Shortcut, without the menu") {
+        LabeledContent("Shortcut to skip the menu") {
             ShortcutRecorder(environment: environment, shortcut: style.shortcut,
                              action: .rewriteWith(styleID: style.id)) { new in
                 edit(style.id) { $0.shortcut = new }

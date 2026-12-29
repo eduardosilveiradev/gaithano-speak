@@ -163,7 +163,7 @@ enum UIRenderHarness {
             window("23-transcribing", file, TranscribeFileView(transcriber: transcriber))
             transcriber.debugPose(.done(fileName: "Interview.m4a", text: String(repeating: "So the first thing we looked at was the queue. ", count: 40)))
             window("24-transcribed", file, TranscribeFileView(transcriber: transcriber))
-            transcriber.debugPose(.failed("Couldn’t read notes.mov. Check that it plays in QuickTime Player, then try again."))
+            transcriber.debugPose(.failed("Check that “notes.mov” plays in QuickTime Player, then try again."))
             window("25-transcribe-failed", file, TranscribeFileView(transcriber: transcriber))
         }
     }

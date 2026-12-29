@@ -26,11 +26,11 @@ public struct RewriteStyle: Codable, Equatable, Identifiable, Sendable {
                      instruction: "Correct spelling, grammar and punctuation only. Leave every other word as it is."),
         RewriteStyle(id: "shorter", name: "Make shorter",
                      instruction: "Say the same thing in about half the words. Keep every fact, name, number and request."),
-        RewriteStyle(id: "formal", name: "More formal",
+        RewriteStyle(id: "formal", name: "Make more formal",
                      instruction: "Make it suitable for a professional email: polite, direct and complete sentences, no slang."),
-        RewriteStyle(id: "casual", name: "More casual",
+        RewriteStyle(id: "casual", name: "Make more casual",
                      instruction: "Make it sound like a relaxed message to someone I know well. Contractions are good. Don't add emoji."),
-        RewriteStyle(id: "list", name: "Turn into a list",
+        RewriteStyle(id: "list", name: "Make a bulleted list",
                      instruction: "Turn it into a short bulleted list, one point per line, each line starting with \"- \"."),
     ]
 }

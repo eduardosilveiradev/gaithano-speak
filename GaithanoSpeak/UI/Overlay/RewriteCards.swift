@@ -29,7 +29,7 @@ struct RewriteMenuCard: View {
                     row(style, index: index)
                 }
                 if rewrite.session.menu.isEmpty {
-                    Text("Your list of rewrites is empty. Hold left ⌃⌥ and say the change, or add one in Settings.")
+                    Text("No rewrites yet. Hold left ⌃⌥ and say what to change, or add a rewrite in Settings.")
                         .font(GS.Typeface.body)
                         .foregroundStyle(GS.Palette.text2)
                         .fixedSize(horizontal: false, vertical: true)
@@ -39,7 +39,7 @@ struct RewriteMenuCard: View {
             }
 
             HStack(spacing: GS.Space.l) {
-                KeyHint(key: "hold ⌃⌥", action: "Say the change")
+                KeyHint(key: "hold ⌃⌥", action: "Say what to change")
                 Spacer(minLength: 0)
                 KeyHint(key: "esc", action: "Close")
             }
@@ -87,11 +87,11 @@ struct RewriteResultCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: GS.Space.m) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(rewrite.session.styleName.isEmpty ? "Rewritten" : rewrite.session.styleName)
+                Text(rewrite.session.styleName.isEmpty ? "Rewritten text" : rewrite.session.styleName)
                     .font(GS.Typeface.title)
                     .foregroundStyle(GS.Palette.text1)
                     .lineLimit(1)
-                Text("The original couldn’t be replaced, so here’s the new text.")
+                Text("Couldn’t replace the original. Copy or insert the new text.")
                     .font(GS.Typeface.caption)
                     .foregroundStyle(GS.Palette.text2)
             }

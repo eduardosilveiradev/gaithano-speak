@@ -109,7 +109,7 @@ struct SettingsView: View {
                     environment.updateSetting(\.pasteLastShortcut, $0)
                 }
             }
-            Text("Types your most recent dictation again, for when it went to the wrong place.")
+            Text("If you dictated in the wrong place, click where you want the text and press this shortcut.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         Section("While you talk") {

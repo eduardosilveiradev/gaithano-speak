@@ -27,7 +27,10 @@ enum SelectionReader {
         guard PermissionsService.accessibilityGranted else { return nil }
         await CommandKey.waitForRelease()
         guard !Task.isCancelled else { return nil }
+        return await ClipboardLoan.exclusively { await borrowClipboard() }
+    }
 
+    private static func borrowClipboard() async -> String? {
         let pasteboard = NSPasteboard.general
         let saved = PasteboardSnapshot(pasteboard)
         let before = pasteboard.changeCount
@@ -36,7 +39,7 @@ enum SelectionReader {
         // Not cancellable from here on: leaving early would leave the user's clipboard
         // holding the selection.
         for _ in 0..<25 where pasteboard.changeCount == before {
-            await Self.pause()
+            await ClipboardLoan.pause()
         }
         guard pasteboard.changeCount != before else { return nil }
         let copied = pasteboard.changeCount
@@ -45,12 +48,5 @@ enum SelectionReader {
             .map(EditorClipboard.isCopyWithoutSelection) ?? false
         if pasteboard.changeCount == copied { saved.restore(to: pasteboard) }
         return wholeLine ? nil : text
-    }
-
-    /// 20 ms, whether or not the surrounding task was cancelled.
-    private static func pause() async {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { continuation.resume() }
-        }
     }
 }

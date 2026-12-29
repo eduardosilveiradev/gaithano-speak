@@ -24,7 +24,7 @@ struct ShortcutRecorder: View {
                 Button(action: toggle) {
                     Text(label).frame(minWidth: 96)
                 }
-                .accessibilityLabel(recording ? "Recording. Press the new shortcut, or esc to cancel"
+                .accessibilityLabel(recording ? "Press your new shortcut or Escape to cancel"
                                     : shortcut.isSet ? "Shortcut \(shortcut.displayName). Click to change"
                                     : "No shortcut. Click to record one")
                 if shortcut.isSet && !recording {
@@ -49,8 +49,8 @@ struct ShortcutRecorder: View {
     }
 
     private var label: String {
-        if recording { return "Press keys…" }
-        return shortcut.isSet ? shortcut.displayName : "Record"
+        if recording { return "Press Shortcut…" }
+        return shortcut.isSet ? shortcut.displayName : "Set Shortcut"
     }
 
     private func toggle() {
@@ -86,10 +86,10 @@ struct ShortcutRecorder: View {
         let new = KeyShortcut(keyCode: event.keyCode, modifiers: modifiers, key: Self.name(of: event))
         switch new.problem {
         case .needsModifier:
-            problem = "Add ⌘, ⌃ or ⌥ to the key."
+            problem = "Hold ⌘, ⌃ or ⌥ and press another key."
             return
         case .usesDictationKeys:
-            problem = "⌃⌥ is taken: it starts dictation."
+            problem = "⌃⌥ starts dictation. Choose another shortcut."
             return
         case nil: break
         }

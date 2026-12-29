@@ -72,7 +72,7 @@ struct RewriteSessionTests {
         s.handle(.requested)
         #expect(s.handle(.selectionRead(text)) == [.scheduleNoticeDismiss])
         guard case let .notice(message) = s.state else { Issue.record("no notice"); return }
-        #expect(message.contains("up to 10 characters"))
+        #expect(message.contains("up to 10 characters at a time"))
     }
 
     @Test("Arrows wrap and Return takes the highlighted row")
@@ -174,7 +174,7 @@ struct RewriteSessionTests {
         s = choosing()
         s.handle(.confirmed)
         s.handle(.rewritten(text))
-        #expect(s.state == .notice("Nothing to change"))
+        #expect(s.state == .notice("No changes made"))
     }
 
     @Test("The menu stops at nine, the number of number keys")

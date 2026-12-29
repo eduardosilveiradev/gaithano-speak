@@ -207,7 +207,7 @@ private struct ListeningPill: View {
         .animation(GS.Motion.grow, value: circled)
         .animation(GS.Motion.grow, value: coordinator.agentKeyed)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(coordinator.mode == .rewrite ? "Listening for how to change the text"
+        .accessibilityLabel(coordinator.mode == .rewrite ? "Listening for your rewrite instructions"
                             : coordinator.agentKeyed ? "Listening, for an agent"
                             : circled ? "Listening, region circled" : "Listening")
     }

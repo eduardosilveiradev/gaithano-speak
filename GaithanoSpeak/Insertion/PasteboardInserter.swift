@@ -11,6 +11,10 @@ struct PasteboardInserter: TextInserter {
     private static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
 
     func insert(_ text: String) async throws {
+        try await ClipboardLoan.exclusively { try await paste(text) }
+    }
+
+    private func paste(_ text: String) async throws {
         let pasteboard = NSPasteboard.general
 
         let saved = PasteboardSnapshot(pasteboard)
@@ -33,6 +37,27 @@ struct PasteboardInserter: TextInserter {
 
     private func synthesizePaste() throws {
         try CommandKey.post(CommandKey.v)
+    }
+}
+
+/// One borrower of the clipboard at a time. A second one starting before the first has
+/// put things back would save the first one's text as the user's, and restore that.
+@MainActor
+enum ClipboardLoan {
+    private static var taken = false
+
+    static func exclusively<T>(_ body: () async throws -> T) async rethrows -> T {
+        while taken { await pause() }
+        taken = true
+        defer { taken = false }
+        return try await body()
+    }
+
+    /// 20 ms, whether or not the surrounding task was cancelled.
+    static func pause() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { continuation.resume() }
+        }
     }
 }
 

@@ -70,11 +70,11 @@ struct RewriteModel {
         }
         switch error as? FormattingError {
         case .unavailable:
-            return "Rewriting needs a model. Turn on Apple Intelligence, or pick another formatter in Settings"
+            return "Turn on Apple Intelligence or choose another formatter in Settings"
         case .timedOut:
-            return "\(name.prefix(1).uppercased() + name.dropFirst()) took too long. Your text hasn’t changed"
+            return "\(name.prefix(1).uppercased() + name.dropFirst()) took too long. Your text is unchanged"
         default:
-            return "Couldn’t get a rewrite from \(name). Your text hasn’t changed"
+            return "Couldn’t rewrite with \(name). Your text is unchanged"
         }
     }
 }

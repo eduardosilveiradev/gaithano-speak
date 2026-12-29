@@ -10,7 +10,7 @@ struct SnippetsPane: View {
 
     var body: some View {
         Section {
-            Text("Say the phrase while dictating, alone or inside a sentence, and its text is typed instead. The text is added after formatting, so no model sees it.")
+            Text("Say a phrase on its own or in a sentence, and Gaithano Speak types your saved text in its place. The formatter doesn’t see the saved text.")
                 .font(.caption).foregroundStyle(.secondary)
             ForEach(snippets) { snippet in
                 DisclosureGroup(isExpanded: isExpanded(snippet.id)) {
@@ -49,9 +49,9 @@ struct SnippetsPane: View {
         let words = snippet.trigger.split(whereSeparator: \.isWhitespace)
         if snippets.contains(where: { $0.id != snippet.id && !words.isEmpty
             && $0.trigger.lowercased() == snippet.trigger.lowercased() }) {
-            return "Another snippet uses this phrase. Only one of them will be typed."
+            return "Another snippet uses this phrase. Choose a different phrase so both snippets work."
         }
-        if words.count == 1 { return "This replaces the word every time you say it. Two or more words are safer." }
+        if words.count == 1 { return "This word will be replaced every time you say it. Try a phrase of two or more words to avoid accidental replacements." }
         return nil
     }
 

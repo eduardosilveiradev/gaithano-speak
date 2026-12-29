@@ -33,10 +33,10 @@ final class FileTranscriber {
             do {
                 let text = try await engine.transcribe(file: url)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-                result = text.isEmpty ? .failed("No speech found in \(name).") : .done(fileName: name, text: text)
+                result = text.isEmpty ? .failed("No speech was detected in “\(name)”.") : .done(fileName: name, text: text)
             } catch {
                 Log.engine.error("File transcription failed: \(error.localizedDescription, privacy: .public)")
-                result = .failed("Couldn’t read \(name). Check that it plays in QuickTime Player, then try again.")
+                result = .failed("Check that “\(name)” plays in QuickTime Player, then try again.")
             }
             guard !Task.isCancelled else { return }
             self?.state = result

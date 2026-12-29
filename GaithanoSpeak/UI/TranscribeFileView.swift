@@ -35,22 +35,22 @@ struct TranscribeFileView: View {
         switch transcriber.state {
         case .idle:
             ContentUnavailableView {
-                Label("Drop a recording here", systemImage: "waveform")
+                Label("Drop an audio or video file here", systemImage: "waveform")
             } description: {
-                Text("Audio or video. It’s transcribed on this Mac and isn’t uploaded.")
+                Text("Your file is transcribed on this Mac and never uploaded.")
             } actions: {
                 Button("Choose a File…") { choosing = true }.buttonStyle(.borderedProminent)
             }
         case let .working(name):
             VStack(spacing: 12) {
                 ProgressView()
-                Text("Transcribing \(name)").lineLimit(1).truncationMode(.middle)
+                Text("Transcribing “\(name)”…").lineLimit(1).truncationMode(.middle)
                 Button("Cancel") { transcriber.cancel() }
             }
             .padding(.horizontal, 32)
         case let .failed(reason):
             ContentUnavailableView {
-                Label("Not transcribed", systemImage: "exclamationmark.triangle")
+                Label("Couldn’t transcribe the file", systemImage: "exclamationmark.triangle")
             } description: {
                 Text(reason)
             } actions: {

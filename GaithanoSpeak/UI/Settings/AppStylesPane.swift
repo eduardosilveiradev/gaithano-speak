@@ -11,10 +11,10 @@ struct AppStylesPane: View {
 
     var body: some View {
         Section {
-            Text("Dictation normally keeps the way you speak. Add an app to have it written differently there, like formal in Mail and very casual in Messages.")
+            Text("Choose how your dictation sounds in each app. For example, you can use a formal tone in Mail and a very casual one in Messages.")
                 .font(.caption).foregroundStyle(.secondary)
             if !environment.settings.formattingEnabled || environment.settings.preferredFormatter == .deterministic {
-                Label("Styles need a model. Turn on “Clean up what I say” and pick a formatter other than Basic cleanup, under Formatting.",
+                Label("To use app styles, go to Formatting, turn on “Clean up what I say” and choose a formatter other than “Basic cleanup”.",
                       systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange)
             }
@@ -32,7 +32,7 @@ struct AppStylesPane: View {
                     }
                 }
                 if style.tone != .basicCleanup {
-                    TextField("Also", text: notes(style.id), prompt: Text("e.g. use British spelling"), axis: .vertical)
+                    TextField("Other instructions", text: notes(style.id), prompt: Text("For example, use British spelling"), axis: .vertical)
                         .lineLimit(1...4)
                 }
                 HStack {

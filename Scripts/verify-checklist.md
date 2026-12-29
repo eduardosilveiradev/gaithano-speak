@@ -139,7 +139,7 @@ key (formatter set to Claude) and the `claude` CLI installed.
 `--check-keys`, `--check-rewrites` and `--live-rewrite <style id>` cover the keys, the model and replacing text in TextEdit. These need a person.
 - [ ] Select a sentence in TextEdit, ⌃⌘R → the menu opens with the start of the sentence; 1–9, ↑ ↓ ↩ and esc work; the text changes in place and ⌘Z brings it back
 - [ ] ⌃⌘R with nothing selected → "Select some text first"
-- [ ] With the menu open, hold left ⌃⌥ and say "make it shorter" → the pill shows "Rewrite", and the text is shortened, not typed over with your words
+- [ ] With the menu open, hold left ⌃⌥ and say "make it shorter" → the pill shows "Rewrite", and the text is shortened, not replaced by your words
 - [ ] With the menu open, type a letter or click elsewhere → the menu closes and the letter is typed
 - [ ] Right-click selected text in TextEdit, Notes and Safari → Services → Rewrite with Gaithano Speak → the same menu, and the text changes in place
 - [ ] Rewrite text on a web page you can't edit → a card with the result; ⌘C copies it, esc closes

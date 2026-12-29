@@ -7,7 +7,7 @@ import SpeakCore
 /// copy of the app. Output goes to stdout, and to `--log <file>` when there is one,
 /// because an app started with `open` has nowhere to print.
 ///
-///     --check-keys                  the event tap's decisions, on made-up key presses
+///     --check-keys                  the event tap's decisions on made-up keys, and clipboard borrowing
 ///     --check-rewrites              a few passages through the model set in Settings
 ///     --check-styles                each app style, through the same model
 ///     --live-rewrite <style id>     rewrite what is selected in the app in front
@@ -92,6 +92,21 @@ enum LiveChecks {
         await check("esc, rewriting", consumed: press(esc), true, "escPressed")
         monitor.setShortcuts([])
         await check("⌃⌘R while recording a shortcut", consumed: press(r, [.maskControl, .maskCommand]), false, nil)
+
+        // Two pastes at once: the second must wait for the first to give the clipboard back.
+        let order = Heard()
+        func borrow(_ name: String) async {
+            await ClipboardLoan.exclusively {
+                order.events.append("\(name) in")
+                try? await Task.sleep(for: .milliseconds(60))
+                order.events.append("\(name) out")
+            }
+        }
+        async let first: Void = borrow("a")
+        async let second: Void = borrow("b")
+        _ = await (first, second)
+        let apart = order.events.count == 4 && order.events[0].prefix(1) == order.events[1].prefix(1)
+        say("\(apart ? "ok  " : "FAIL") clipboard borrowed one at a time: \(order.events)")
     }
 
     @MainActor private final class Heard { var events: [String] = [] }

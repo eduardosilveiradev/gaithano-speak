@@ -133,7 +133,7 @@ public struct RewriteSession: Equatable, Sendable {
             return end()
 
         case let (.rewriting, .rewritten(text)):
-            guard text != selection else { return notice("Nothing to change") }
+            guard text != selection else { return notice("No changes made") }
             result = text
             state = .replacing
             return [.replaceSelection(text)]
@@ -172,7 +172,7 @@ public struct RewriteSession: Equatable, Sendable {
             return notice("Select some text first")
         }
         guard text.count <= maxCharacters else {
-            return notice("That’s too much text to rewrite at once. Select up to \(maxCharacters.formatted(.number.locale(Locale(identifier: "en_US")))) characters")
+            return notice("Select up to \(maxCharacters.formatted(.number.locale(Locale(identifier: "en_US")))) characters at a time")
         }
         selection = text
         state = .choosing(highlighted: 0)
